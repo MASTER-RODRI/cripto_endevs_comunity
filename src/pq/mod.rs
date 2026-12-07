@@ -6,8 +6,10 @@
 //! Ed25519-signed prekeys and a single-use one-time-prekey store — and §5, the initial
 //! handshake that turns a prekey bundle into a session root key, in [`handshake`]. The Double
 //! Ratchet of §6, the [`SessionState`] of §7 and the fixed 42-byte v4 header of §4 live in
-//! [`ratchet`]. The packet codec of §4 — the ciphertext framing, the AEAD associated data and
-//! the total packet parser — is **not** here yet.
+//! [`ratchet`]. The wire codec of §4 lives in [`packet`]: [`seal`] frames a message key into a
+//! packet (`header ‖ ciphertext ‖ tag`) under the `"CN4:ad" ‖ header ‖ user_aad` associated
+//! data of §4, and [`open`] parses, derives, authenticates and only then commits, so receiving
+//! is two phase end to end as §7.1 requires.
 //!
 //! Post-quantum protection covers session establishment only: §5.1 mixes an ML-KEM-768
 //! encapsulation into the initial shared secret, while §6's ratchet is X25519-only (§9 says
@@ -27,6 +29,7 @@
 mod error;
 pub mod handshake;
 pub mod identity;
+pub mod packet;
 pub mod prekey;
 pub mod ratchet;
 
@@ -37,6 +40,9 @@ pub use handshake::{
     SessionSecrets, accept_initial, initial_message,
 };
 pub use identity::{IDENTITY_SEED_BYTES, Identity, IdentityPublic, IdentitySeed, X25519SecretKey};
+pub use packet::{
+    AAD_PREFIX, MIN_PACKET_BYTES, PacketError, PacketErrorKind, TAG_BYTES, open, seal,
+};
 pub use prekey::{
     OneTimePreKeyStore, PRE_KEY_BUNDLE_BYTES, PRE_KEY_BUNDLE_WITH_OPK_BYTES, PreKeyBundle,
     SIGNED_PREKEY_SIGNING_INPUT_BYTES, SignedPreKey,
