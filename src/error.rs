@@ -79,7 +79,10 @@ impl std::fmt::Display for Error {
             ),
             Error::Utf8 => write!(f, "El texto descifrado no es UTF-8 válido"),
             Error::Cifrado => {
-                write!(f, "Error crítico en el cifrado o límite de secuencia alcanzado")
+                write!(
+                    f,
+                    "Error crítico en el cifrado o límite de secuencia alcanzado"
+                )
             }
             Error::SemillaInvalida => {
                 write!(f, "La semilla debe contener 32 bytes de alta entropía")

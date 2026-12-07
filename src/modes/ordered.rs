@@ -163,8 +163,7 @@ impl CryptoNugget {
         } else {
             FLAG_AAD_PRESENT
         };
-        let internal_aad =
-            build_internal_aad_v2_with_epoch(flags, sequence, user_aad, self.epoch)?;
+        let internal_aad = build_internal_aad_v2_with_epoch(flags, sequence, user_aad, self.epoch)?;
 
         let ciphertext = cipher
             .encrypt(

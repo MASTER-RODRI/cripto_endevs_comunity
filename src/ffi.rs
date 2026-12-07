@@ -189,8 +189,9 @@ pub extern "C" fn cn_mesh_open_realtime(
             let aad = unsafe { slice_from_raw(aad_ptr, aad_len)? };
             let pkt = Packet::from_bytes(pkt_bytes)?;
             let mut pt = h.node.open_realtime(&pkt, aad, now_ms)?;
-            let r =
-                unsafe { write_output(&pt, out_plaintext_buf, out_plaintext_cap, out_plaintext_len) };
+            let r = unsafe {
+                write_output(&pt, out_plaintext_buf, out_plaintext_cap, out_plaintext_len)
+            };
             use zeroize::Zeroize;
             pt.zeroize();
             r
@@ -225,8 +226,9 @@ pub extern "C" fn cn_mesh_open_persisted(
             let aad = unsafe { slice_from_raw(aad_ptr, aad_len)? };
             let pkt = Packet::from_bytes(pkt_bytes)?;
             let mut pt = h.node.open_persisted_record(&pkt, aad)?;
-            let r =
-                unsafe { write_output(&pt, out_plaintext_buf, out_plaintext_cap, out_plaintext_len) };
+            let r = unsafe {
+                write_output(&pt, out_plaintext_buf, out_plaintext_cap, out_plaintext_len)
+            };
             use zeroize::Zeroize;
             pt.zeroize();
             r

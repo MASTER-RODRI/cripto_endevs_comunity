@@ -15,11 +15,11 @@
 
 mod error;
 pub mod ffi;
-#[cfg(feature = "pq")]
-pub mod pq;
 mod modes;
 mod packet;
 mod persistence;
+#[cfg(feature = "pq")]
+pub mod pq;
 mod seed;
 
 pub use crate::error::Error;
