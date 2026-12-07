@@ -7,7 +7,9 @@
 
 use std::panic::catch_unwind;
 
-use cripto_endevs_comunity::{ChronoMeshNode, ChronoWalJournal, CryptoNugget, Error, MasterSeed, Role};
+use cripto_endevs_comunity::{
+    ChronoMeshNode, ChronoWalJournal, CryptoNugget, Error, MasterSeed, Role,
+};
 
 #[test]
 fn restarting_node_reads_its_own_persisted_record() {

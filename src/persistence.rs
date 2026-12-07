@@ -178,11 +178,7 @@ fn encode_state_v2(nugget: &CryptoNugget) -> Result<Vec<u8>, Error> {
     Ok(state)
 }
 
-fn decode_state(
-    version: u8,
-    bytes: &[u8],
-    expected_context: &[u8],
-) -> Result<CryptoNugget, Error> {
+fn decode_state(version: u8, bytes: &[u8], expected_context: &[u8]) -> Result<CryptoNugget, Error> {
     // v2 and v3 carry the two transcript hashes; v1 does not.
     let fixed_len = if version >= SNAPSHOT_VERSION_V2 {
         32 + 32 + 8 + 8 + 8 + 32 + 32 + 4
