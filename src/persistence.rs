@@ -1,6 +1,6 @@
-//! Motor de Persistencia Resiliente a Apagones (`Crash-Proof Dual-Slot Superblock` + `ChronoVault WAL`).
+//! Motor de Persistencia con Recuperación ante Apagones (`Crash-Recovery Dual-Slot Superblock` + `ChronoVault WAL`).
 //!
-//! Diseñado como si nuestra supervivencia dependiera de no perder ni corromper un solo bit:
+//! Diseñado para no perder ni corromper el estado cuando el proceso muere a mitad de una escritura:
 //!
 //! 1. **Persistencia de Estado `CryptoNugget` y `ChronoMeshNode` (Snapshots Cifrados AEAD):**
 //!    Exporta e importa el estado criptográfico completo (incluyendo acumuladores SHA-256 y ventanas anti-replay).
@@ -19,7 +19,7 @@
 //!    - Si un atacante intenta borrar un registro intermedio, reordenar dos registros o modificar 1 bit en disco,
 //!      la cadena SHA-256 se rompe inmediatamente (`Error::IntegridadContextoCorrupta`).
 //!    - Si ocurre un apagón a mitad de la escritura del último bloque en disco, `ChronoWalJournal::recover_from_bytes`
-//!      verifica toda la cadena desde el génesis, rescata el 100 % de los paquetes completos y devuelve el offset
+//!      verifica toda la cadena desde el génesis, rescata todos los frames completos anteriores al corte y devuelve el offset
 //!      exacto para truncar los bytes huérfanos del corte de luz (`WalRecoveryReport`).
 
 use aes_gcm::{
@@ -236,8 +236,12 @@ fn decode_state(version: u8, bytes: &[u8], expected_context: &[u8]) -> Result<Cr
 // 2. SUPERBLOQUE DE DOBLE RANURA (`DualSlotContainer`) ANTI-APAGONES
 // ============================================================================
 
-/// Contenedor transaccional A/B en memoria/disco que garantiza supervivencia ante un apagón
-/// ocurrido en el instante exacto en que se está escribiendo el estado en almacenamiento.
+/// Contenedor transaccional A/B en memoria/disco pensado para un apagón ocurrido en el instante
+/// exacto en que se está escribiendo el estado en almacenamiento: cada escritura va a la ranura más
+/// vieja, así que la última generación válida queda intacta y `recover_latest_valid` vuelve a ella.
+///
+/// Eso cubre el corte de energía, no un rollback del archivo: lo que este contenedor no resuelve
+/// está enumerado en [`Self::recover_latest_valid`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DualSlotContainer {
     pub generation_a: u64,
@@ -263,7 +267,8 @@ impl DualSlotContainer {
     }
 
     /// Sella un payload de estado dentro de la ranura más antigua (sin tocar la última ranura válida).
-    /// Así, si el servidor se apaga a mitad del volcado a disco, la otra ranura permanece 100 % íntegra.
+    /// Así, si el servidor se apaga a mitad del volcado a disco, la otra ranura —la última
+    /// confirmada— no se está tocando y queda intacta.
     pub fn commit_state(&mut self, payload: &[u8], wrap_key: &[u8; 32]) -> Result<u64, Error> {
         let next_gen = self
             .generation_a

@@ -6,10 +6,16 @@
 //! Licencia: MIT
 //!
 //! Arquitectura criptográfica basada en el tiempo, distribuida, multi-lenguaje y resistente a apagones:
-//! - **Núcleo Rust 100 % Memory-Safe (`#![deny(unsafe_code)]`)** con limpieza determinista `Zeroize`.
-//! - **Persistencia Inmune a Apagones (`DualSlotContainer` + `ChronoWalJournal`):** Superbloque A/B
-//!   auto-reparable y bitácora append-only encadenada con SHA-256 que detecta truncamientos por corte
-//!   eléctrico y recupera el 100 % de los registros previos sin corromper la memoria de la IA.
+//! - **Núcleo Rust sin `unsafe` (`#![deny(unsafe_code)]`)** con limpieza determinista `Zeroize`.
+//!   El núcleo es seguro en memoria en el sentido de Rust: sin punteros crudos, sin `unsafe`. La
+//!   excepción es la frontera FFI — `src/ffi.rs` declara `#![allow(unsafe_code)]` y contiene el
+//!   `unsafe` real del crate, que desreferencia punteros entregados por el llamador. El crate **no**
+//!   es `unsafe`-free en su conjunto; la parte que lo es, es la librería sin esa capa.
+//! - **Persistencia ante apagones (`DualSlotContainer` + `ChronoWalJournal`):** Superbloque A/B que
+//!   escribe en la ranura más vieja y hace fallback a la última generación válida, más una bitácora
+//!   append-only encadenada con SHA-256 que detecta truncamientos por corte eléctrico y rescata todos
+//!   los frames completos anteriores al corte. Ninguno de los dos cubre que el archivo entero sea
+//!   reemplazado por uno más viejo: ver [`DualSlotContainer::recover_latest_valid`].
 //! - **Interoperabilidad Universal (`ffi.rs`):** C-ABI lista para C# (.NET P/Invoke), C/C++, Java,
 //!   TypeScript/Node y WebAssembly.
 
