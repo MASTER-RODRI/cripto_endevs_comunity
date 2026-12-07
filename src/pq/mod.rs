@@ -1,0 +1,102 @@
+//! Post-quantum hybrid identity and prekey layer for the v4 Double Ratchet.
+//!
+//! Normative reference: `docs/PROTOCOL.md` §1 (primitives), §2 (domain separation labels),
+//! §3 (identity and prekeys) and §4 (wire format v4). This module implements §3: long-term
+//! identities, the published fingerprint, Ed25519-signed prekeys and a single-use
+//! one-time-prekey store. The handshake (§5) and the ratchet itself (§6) are **not** here.
+//!
+//! Everything here is gated behind the `pq` cargo feature, which is enabled by default;
+//! `--no-default-features` removes this module and the PQ dependencies entirely.
+//!
+//! Rules that hold for every type in this module:
+//!
+//! - no `unsafe`, and no panic reachable from caller or network input: every length is
+//!   checked before slicing and every parse failure is a typed [`Error`];
+//! - all secret material is zeroized on drop and redacted from `Debug`;
+//! - entropy comes from `getrandom` only (no `rand_core` coupling);
+//! - HKDF `info` strings are exactly the `CN4:` labels of [`labels`], never reused.
+
+mod error;
+pub mod identity;
+pub mod prekey;
+
+pub use error::Error;
+pub use identity::{IDENTITY_SEED_BYTES, Identity, IdentityPublic, IdentitySeed, X25519SecretKey};
+pub use prekey::{
+    OneTimePreKeyStore, PRE_KEY_BUNDLE_BYTES, PRE_KEY_BUNDLE_WITH_OPK_BYTES, PreKeyBundle,
+    SIGNED_PREKEY_SIGNING_INPUT_BYTES, SignedPreKey,
+};
+
+/// X25519 key size (RFC 7748): identical for the secret and the public key.
+pub const X25519_KEY_BYTES: usize = 32;
+
+/// Ed25519 key size (RFC 8032): identical for the secret and the public key.
+pub const ED25519_KEY_BYTES: usize = 32;
+
+/// Ed25519 signature size (RFC 8032).
+pub const ED25519_SIGNATURE_BYTES: usize = 64;
+
+/// ML-KEM-768 decapsulation-key seed size (FIPS 203): the only serialization this
+/// module stores and exports for the identity KEM secret.
+pub const ML_KEM_768_SEED_BYTES: usize = 64;
+
+/// ML-KEM-768 encapsulation-key size (FIPS 203, `384k + 32` with `k = 3`).
+pub const ML_KEM_768_ENCAPSULATION_KEY_BYTES: usize = 1184;
+
+/// ML-KEM-768 ciphertext size (FIPS 203, `32·(du·k + dv)` = 1088).
+pub const ML_KEM_768_CIPHERTEXT_BYTES: usize = 1088;
+
+/// Output size of the identity fingerprint, §3.
+pub const FINGERPRINT_BYTES: usize = 32;
+
+/// `CN4:` domain separation labels (§2).
+///
+/// Two labels are never reused for different purposes. The handshake and ratchet labels are
+/// declared here so that the whole label table of the protocol lives in one place; this
+/// module only produces [`labels::FINGERPRINT`].
+pub mod labels {
+    /// 32-byte initial shared secret, §5.1.
+    pub const HANDSHAKE_SK: &[u8] = b"CN4:handshake:sk";
+    /// 32-byte initial-message AEAD key, §5.2.
+    pub const HANDSHAKE_CONFIRM: &[u8] = b"CN4:handshake:confirm";
+    /// 64-byte root + chain key pair, §6.1.
+    pub const RATCHET_ROOT: &[u8] = b"CN4:ratchet:root";
+    /// 44-byte message key ‖ nonce, §6.2.
+    pub const RATCHET_MSGKEY: &[u8] = b"CN4:ratchet:msgkey";
+    /// 32-byte header transcript hash, §4.
+    pub const HEADER_DIGEST: &[u8] = b"CN4:header:digest";
+    /// 32-byte human-verifiable identity fingerprint, §3.
+    pub const FINGERPRINT: &[u8] = b"CN4:fingerprint";
+}
+
+/// Copies a byte slice into a fixed-size array, checking the length first.
+///
+/// This is the single conversion used by every parser in this module, so a wrong length is
+/// always a typed [`Error::InvalidLength`] instead of a panic.
+pub(crate) fn copy_bytes<const N: usize>(
+    source: &[u8],
+    field: &'static str,
+) -> Result<[u8; N], Error> {
+    if source.len() != N {
+        return Err(Error::InvalidLength {
+            field,
+            expected: N,
+            actual: source.len(),
+        });
+    }
+    let mut out = [0u8; N];
+    out.copy_from_slice(source);
+    Ok(out)
+}
+
+// The sizes above are part of the wire format, so pin them to the types actually used
+// instead of assuming the library agrees.
+const _: () = assert!(
+    core::mem::size_of::<ml_kem::Key<ml_kem::EncapsulationKey<ml_kem::MlKem768>>>()
+        == ML_KEM_768_ENCAPSULATION_KEY_BYTES
+);
+const _: () = assert!(
+    core::mem::size_of::<ml_kem::Ciphertext<ml_kem::MlKem768>>() == ML_KEM_768_CIPHERTEXT_BYTES
+);
+const _: () =
+    assert!(core::mem::size_of::<ml_kem::kem::Seed<ml_kem::MlKem768>>() == ML_KEM_768_SEED_BYTES);

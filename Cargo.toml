@@ -18,9 +18,24 @@ name = "cripto_endevs_comunity"
 # staticlib: genera .a / .lib para enlace estático en C/C++/iOS
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[features]
+default = ["pq"]
+# Post-quantum hybrid identity and prekey layer (`docs/PROTOCOL.md` §3).
+# On by default; `--no-default-features` builds the crate without any PQ code.
+pq = [
+    "dep:ed25519-dalek",
+    "dep:getrandom",
+    "dep:ml-kem",
+    "dep:x25519-dalek",
+]
+
 [dependencies]
 aes-gcm = "0.10"
 base64 = "0.22"
+ed25519-dalek = { version = "3", optional = true }
+getrandom = { version = "0.4", optional = true }
 hkdf = "0.12"
+ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"], optional = true }
 sha2 = "0.10"
+x25519-dalek = { version = "3", features = ["static_secrets"], optional = true }
 zeroize = { version = "1.8", features = ["derive"] }
