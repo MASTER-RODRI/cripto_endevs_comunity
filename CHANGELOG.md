@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 
-## [Unreleased]
+## [0.3.0] - Unreleased
 
 ### Changed
 
@@ -21,9 +21,9 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 - **Configurable AAD.** `CryptoNugget::cifrar_bytes_with_aad` and
   `CryptoNugget::descifrar_bytes_with_aad` bind caller-supplied metadata into
   AES-GCM authentication without carrying that metadata in the wire packet.
-- **Operation modes.** `Mode` and `Builder` make channel semantics explicit.
-  PR3 ships `Mode::OrderedChannel` and `Mode::StatelessEnvelope`; replay-window
-  mode remains reserved for PR4.
+- **Operation modes.** `Mode` and `Builder` make channel semantics explicit:
+  `Mode::OrderedChannel`, `Mode::StatelessEnvelope`, `Mode::ReplayWindowChannel {
+  window }` and `Mode::ChronoMesh { node_id, boot_epoch, max_time_drift_ms }`.
 - **Stateless envelopes.** `StatelessEnvelope` encrypts independent blobs using
   per-message HKDF subkeys derived from the master seed and nonce.
 - **Replay-window channel.** `ReplayWindowChannel` accepts out-of-order packets
@@ -37,15 +37,74 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 - **Migration guide.** See [`MIGRATION-0.3.md`](./MIGRATION-0.3.md) for the
   v1→v2 packet transition and AAD adoption rules.
 
+### Fixed
+
+- **The test suite is actually discovered by `cargo test`.** The tests lived in
+  `test/` (singular), which Cargo does not auto-discover, so `cargo test` had
+  been reporting zero tests. They now live in `tests/` and run.
+
+### Security
+
+- **`ReplayWindowChannel` no longer reuses AES-GCM nonces.** The mode derived its
+  nonce deterministically from a static per-direction key with `tx_seq`
+  starting at 0, so two channels created from the same seed — or one process
+  after a restart — produced the same `(key, nonce)` pair. That repeats the GCM
+  keystream and makes the GHASH authentication key recoverable, which allows
+  forging packets. Each packet now carries a fresh 96-bit nonce from `OsRng`,
+  and the receiver consumes it from the wire (`src/modes/replay.rs`). Residual
+  limit: the 96-bit birthday bound (~2^32 packets under one static key), the
+  same assumption NIST SP 800-38D accepts for static keys.
+- **`export_state` no longer desynchronizes the peer, and the epoch rule is now
+  versioned.** Export used to advance `state_epoch` while import restored it
+  verbatim, so two exports without an intervening receive left the sender two
+  epochs ahead of a peer that accepts only `{E, E+1}`. Exporting is now a pure
+  observation and resuming advances the epoch. Snapshots are written as a new
+  **v3** format, whose version byte records that rule; v1/v2 snapshots written
+  by 0.2.x are restored **verbatim**, because 0.2.x already advanced the epoch
+  on export and adding another increment would leave the node an epoch ahead of
+  a 0.2.x peer. `CryptoNugget::import_state_monotonic(bytes, wrap, context,
+  min_epoch)` rejects a v3 snapshot whose restored epoch is not above
+  `min_epoch`; v1/v2 keep 0.2.x behaviour and get no rollback check.
+- **Dual-slot recovery selects the newest slot by its authenticated generation.**
+  `DualSlotContainer::recover_latest_valid` used to rank slots by the plaintext
+  generation counters in the container header, which sit outside the AEAD, so a
+  writer with disk access could falsify them and force the fallback to an older
+  slot. Recovery now compares the generation authenticated inside each slot's
+  own AEAD and ignores the header counters; falsifying the header changes
+  nothing.
+- **`ChronoMeshNode` rejects packets reflected to their own sender on the live
+  path.** Sender and receiver derive the same key and nonce from the same
+  `node_id`, so a packet reflected back authenticated itself. `open_realtime`
+  now rejects `packet.node_id == self.node_id`. The rejection is deliberately
+  limited to `open_realtime`: `open_persisted_record` is how a restarted node
+  re-reads records it wrote itself, and rejecting there broke crash recovery.
+
+### Known limitations
+
+- **Restore → re-export → restore still desynchronizes the legacy ordered mode.**
+  Each restore advances the epoch, so a second restore leaves the node at
+  `epoch = 2` while a fresh peer accepts `{0, 1}`, and both directions deadlock.
+  The same sequence deadlocks on 0.2.x, so this is not a regression, and it is
+  not fixed in the legacy mode. The v4 ratchet specified in
+  [`docs/PROTOCOL.md`](./docs/PROTOCOL.md) replaces that mode and makes a
+  rollback a protocol violation instead of caller discipline; it is not
+  implemented in this release.
+- **Snapshots and the dual-slot container are not rollback-proof against
+  storage-level attacks.** Replacing the whole container with an older file,
+  corrupting the newest slot's 8-byte generation prefix, or deleting the newest
+  slot all still yield an older state — falling back on corruption is the point
+  of the design. Keeping a monotonic anchor outside the file stays the caller's
+  responsibility.
+
 ### Internal
 
 - **Module split (PR1 / Foundation).** `src/lib.rs` is now a thin facade that
   re-exports the public Spanish API (`MasterSeed`, `Role`, `CryptoNugget`,
   `Error`, `cifrar*` / `descifrar*`) from internal modules: `error`, `seed`,
   `modes::ordered` (current v0.2 channel), `modes::{envelope, replay}`,
-  `packet`, `persistence`. The latter four are placeholder scaffolds for v0.3
-  work and contain no behavior change. Public API and wire format are
-  unchanged; all existing tests continue to pass.
+  `packet`, `persistence`. The latter four started as scaffolds in that PR; the
+  0.3.0 work listed above adds their behaviour. Public API and wire format were
+  unchanged by the split itself; all existing tests continued to pass.
 - **Removed unused `rand` direct dependency.** Random nonces are sourced
   exclusively through `aes_gcm::aead::OsRng`; the top-level `rand` crate was
   never imported. This is a cleanup with no behavioral effect.
