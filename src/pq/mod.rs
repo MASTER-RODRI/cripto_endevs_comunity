@@ -1,9 +1,11 @@
 //! Post-quantum hybrid identity and prekey layer for the v4 Double Ratchet.
 //!
 //! Normative reference: `docs/PROTOCOL.md` §1 (primitives), §2 (domain separation labels),
-//! §3 (identity and prekeys) and §4 (wire format v4). This module implements §3: long-term
-//! identities, the published fingerprint, Ed25519-signed prekeys and a single-use
-//! one-time-prekey store. The handshake (§5) and the ratchet itself (§6) are **not** here.
+//! §3 (identity and prekeys), §4 (wire format v4) and §5 (the PQXDH initial handshake).
+//! This module implements §3 — long-term identities, the published fingerprint,
+//! Ed25519-signed prekeys and a single-use one-time-prekey store — and §5, the initial
+//! handshake that turns a prekey bundle into a session root key, in [`handshake`]. The
+//! Double Ratchet itself (§6) and the v4 packet codec (§4) are **not** here.
 //!
 //! Everything here is gated behind the `pq` cargo feature, which is enabled by default;
 //! `--no-default-features` removes this module and the PQ dependencies entirely.
@@ -17,10 +19,16 @@
 //! - HKDF `info` strings are exactly the `CN4:` labels of [`labels`], never reused.
 
 mod error;
+pub mod handshake;
 pub mod identity;
 pub mod prekey;
 
 pub use error::Error;
+pub use handshake::{
+    AcceptedInitial, HandshakeError, INITIAL_MESSAGE_BYTES, INITIAL_MESSAGE_FLAG_ONE_TIME_PREKEY,
+    INITIAL_MESSAGE_VERSION, INITIAL_MESSAGE_WITH_OPK_BYTES, InitialMessage, InitialPlaintext,
+    SessionSecrets, accept_initial, initial_message,
+};
 pub use identity::{IDENTITY_SEED_BYTES, Identity, IdentityPublic, IdentitySeed, X25519SecretKey};
 pub use prekey::{
     OneTimePreKeyStore, PRE_KEY_BUNDLE_BYTES, PRE_KEY_BUNDLE_WITH_OPK_BYTES, PreKeyBundle,
