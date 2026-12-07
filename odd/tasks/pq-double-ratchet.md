@@ -39,9 +39,9 @@ Target: `0.3.0`. Wire format: `v3` (v1/v2 remain readable inbound).
 
 | ID | Task | Spec | Route | Commit |
 |----|------|------|-------|--------|
-| T1 | Fase 0 correctness fixes on existing modes: random nonce in `ReplayWindowChannel`, epoch advance on import, generations inside AAD, TX/RX direction separation in chrono | S2 | inline | — |
+| T1 | Fase 0 correctness fixes on existing modes: random nonce in `ReplayWindowChannel`, epoch advance on import, generations inside AAD, TX/RX direction separation in chrono | S2 | inline | `6041b82` |
 | T2 | Add PQ dependency stack (`x25519-dalek`, `ed25519-dalek`, `ml-kem`, `subtle`) behind a `pq` feature that is on by default; keep MSRV and no-`unsafe` | S3, S7 | inline | — |
-| T3 | Write `docs/PROTOCOL.md`: wire format v3, Double Ratchet construction, security model, threat model, explicit non-goals and non-guarantees | S6 | inline | — |
+| T3 | Write `docs/PROTOCOL.md`: wire format **v4**, Double Ratchet construction, security model, threat model, explicit non-goals and non-guarantees | S6 | inline | `abd52e3` |
 | T4 | Identity + prekeys module: X25519 identity key, ML-KEM-768 identity, Ed25519-signed prekeys, one-time prekey store with single-use semantics | S7 | worker | — |
 | T5 | PQXDH initial handshake: concatenate X25519 DHs with ML-KEM-768 shared secret, HKDF into root key; bind transcript hash | S7, S3 | worker | — |
 | T6 | Double Ratchet core: `KDF_RK`, `KDF_CK`, separate TX/RX chains, bounded skipped-message-key cache, header `{dh_pub, pn, n}` + KEM ciphertext on ratchet steps | S1, S7 | worker | — |
@@ -79,6 +79,10 @@ Target: `0.3.0`. Wire format: `v3` (v1/v2 remain readable inbound).
 **E4** — risk accepted by the human: the `ml-kem` crate states "The implementation contained in this crate has never been independently audited! USE AT YOUR OWN RISK!". Mitigation recorded in T3 (non-guarantees section) and T11 (README disclosure); an external audit remains a precondition before any "production ready" claim.
 
 **D1** — decision: AES-256-GCM stays the per-message AEAD (post-quantum acceptable at 128-bit Grover security; hardware-accelerated). PQ cost is paid only on ratchet steps, never per message, satisfying S3.
+
+**E7** — wire numbering correction: `WIRE_VERSION_V3` is already assigned to ChronoMesh in `src/packet.rs`, so the ratchet wire format is **v4** (`CN4:` label prefix), not v3. `docs/PROTOCOL.md` is normative for the `pq` module and records the v4 layout, the `CN4:` HKDF label table, the PQXDH handshake, the Double Ratchet rules, and an explicit non-guarantees section (including that `ml-kem` is unaudited and that there is no identity verification, group, or multi-device support).
+
+**D2** — design decisions locked in `docs/PROTOCOL.md`: a separate Ed25519 identity signing key instead of XEdDSA (smaller and auditable); `u32` for `n`/`pn`; per-message key derived from the chain key so a deterministic nonce is safe (the inverse of the rule for static-key channels); post-quantum cost paid only on ratchet steps; rollback defence expressed as a protocol rule on `state_epoch` rather than caller discipline.
 
 **E5** — the crate's test suite lived in `test/` (singular); Cargo auto-discovers `tests/`, so `cargo test` had been reporting **0 tests**. Moved with `git mv` to `tests/`. On first real run the suite did not compile (`Packet` had gained `node_id`/`epoch`/`timestamp_ms`) and two tests asserted superseded formats (`VersionNoSoportada(3)` when v3 now exists; snapshot version byte 1 when v2 is emitted). Both corrected to the real invariant. 59 tests pass.
 
