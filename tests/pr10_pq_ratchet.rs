@@ -377,6 +377,10 @@ fn a_tampered_header_field_cannot_authenticate_the_message() {
     );
     drop(pending);
 
+    // Everything below is derived against this state and then abandoned, so it must still hold
+    // at the end: B's local ratchet key is the signed prekey it started with.
+    let local_ratchet_before = *session.b.sending_public_key();
+
     // `n` is authenticated by ++: it selects the chain-key iteration.
     let mut tampered = header.to_bytes();
     tampered[41] ^= 0x01;
@@ -406,6 +410,31 @@ fn a_tampered_header_field_cannot_authenticate_the_message() {
         open(pending.keys(), &tampered, &ciphertext),
         None,
         "a substituted dh_pub ratchets to a different key and opens nothing"
+    );
+
+    // §7.1: a plan that is abandoned leaves the state exactly where it was — no counter
+    // moved, no chain replaced, nothing cached, so a forged `dh_pub` cannot desynchronise the
+    // session even though deriving for it succeeded and generated a fresh keypair.
+    drop(pending);
+    assert_eq!(
+        session.b.receiving_chain_length(),
+        0,
+        "no receiving counter moved"
+    );
+    assert_eq!(
+        session.b.previous_chain_length(),
+        0,
+        "no sending chain was closed"
+    );
+    assert_eq!(
+        session.b.skipped_key_count(),
+        0,
+        "an abandoned ratchet step caches no skipped key"
+    );
+    assert_eq!(
+        session.b.sending_public_key(),
+        &local_ratchet_before,
+        "the local ratchet key is untouched"
     );
 
     // The state never moved, so the honest message still opens afterwards.

@@ -328,6 +328,40 @@ ratchet key that is being replaced and completes the **receiving** chain; the se
 the fresh local key and opens the **sending** chain. `our_ratchet_pub` is the `dh_pub`
 carried in the next outgoing header (§4).
 
+#### Sending-side step
+
+§4 requires a ratchet step before `n` wraps. The receiving step above cannot serve as that
+bound, because it needs a message from the peer, so a sender that receives nothing would have
+to stop sending. The sender therefore takes the unilateral half of the same ratchet, on its own
+initiative, when its sending chain is about to reach `u32::MAX`:
+
+```
+our_ratchet_sk = fresh X25519 keypair
+(dh_send)      = X25519(our_ratchet_sk, their_current_dh_pub)
+(RK', CKs)     = HKDF-SHA256(salt = RK, ikm = dh_send, info = "CN4:ratchet:root", len = 64)
+ns             = 0
+pn             = length of the chain just closed
+```
+
+`their_current_dh_pub` is the remote ratchet key already held in the state, `dh_r` (§7): no
+message from the peer is needed and none is awaited. The peer completes the step as the
+ordinary receiving step above when it sees the new `our_ratchet_pub`, exactly as it would for
+any other new `dh_pub`, and caches the undelivered tail of the old chain up to `pn` (§6.3) so
+that late messages stay readable.
+
+Two consequences are normative:
+
+- our sender **never emits a header with `n = u32::MAX`**. The highest `n` it sends inside one
+  chain is `u32::MAX - 1`, and the next message opens a new chain at `n = 0` with
+  `pn = u32::MAX`;
+- a receiving chain is never allowed to wrap either: once a chain is exhausted
+  (`nr = u32::MAX`), every further message on it is rejected as a replay instead of being
+  numbered `u32::MAX`.
+
+A sender that holds no remote ratchet key cannot take this step. That is only reachable for a
+responder that has never received a message (§5.3), and it is reported as a typed error rather
+than wrapping the counter.
+
 There is no KEM in the ratchet, and this is a deliberate design decision rather than an
 omission:
 
@@ -362,15 +396,32 @@ opposite of the rule for static-key channels, and it is why the ratchet does not
 
 After use, `msg_key` and the derived `key` are zeroized and the chain key is replaced.
 
+`KDF_CK`'s HMAC is taken from the audited RustCrypto `hmac` crate and is not written out here:
+HMAC is precisely the construction that gets an ipad/opad or long-key detail wrong while
+passing its own tests. The one consequence worth stating is that the temporary pad and digest
+state inside that crate is not wiped on drop, because it owns that memory and exposes no
+zeroization hook. It is the single intermediate of §6 and §7 that is released unwiped; every
+long-lived key of §6 and §7 is zeroized.
+
 ### 6.3 Skipped messages
 
-Out-of-order delivery is supported through a bounded cache keyed by `(dh_pub, n)`:
+Out-of-order delivery is supported through a bounded cache keyed by `(dh_pub, n)`. Three
+bounds are normative, and the exact boundary is part of them:
 
-- `MAX_SKIP` per chain step: **1000**
-- total cache entries: **2000**, oldest evicted first
-- exceeding `MAX_SKIP` in a single step is a protocol error, not a silent drop
+- **`MAX_SKIP` = 1000 skipped message keys per chain step**, and the bound is **inclusive**: a
+  step that would skip exactly 1000 keys is accepted, a step that would skip 1001 is rejected
+  with a typed error and no state change. "1000" is the number of keys that may be skipped; it
+  is not a threshold that is itself refused.
+- **total cache entries: 2000**, evicting the entry inserted longest ago first.
+- exceeding `MAX_SKIP` in a single step is a protocol error, not a silent drop.
 
-A message whose key was already used is rejected as a replay. This is what removes the
+A root-key ratchet step skips on two chains at once — the undelivered tail of the chain it
+replaces, up to the sender's `pn`, and the head of the chain it opens, up to `n`. Each of the
+two is bounded separately, which is why the cache bound is twice `MAX_SKIP`: one ratchet step
+can add at most `2 × 1000 = 2000` entries, exactly the size of the cache.
+
+An evicted key is gone: its message can no longer be opened, even though its ciphertext is
+intact. A message whose key was already used is rejected as a replay. This is what removes the
 `ordered` mode's "one lost packet kills the channel" behaviour.
 
 ---
@@ -388,18 +439,60 @@ SessionState {
     ns:        u32
     nr:        u32
     pn:        u32
-    skipped:   BTreeMap<(dh_pub, n), msg_key>
+    skipped:   cache keyed by (dh_pub, n); behaviour, not container — see below
 }
 ```
 
 There is no KEM key in the session state: §6.1's ratchet is X25519 only, and the ML-KEM
 encapsulation of §5.1 is consumed once, when it produces `rk`.
 
+`skipped` is specified by **behaviour**, not by container. An implementation MUST:
+
+1. return the message key cached for a `(dh_pub, n)` pair on lookup;
+2. evict in **insertion order**, so the key that was cached longest ago is the one discarded;
+3. keep the total bounded at 2000 entries (§6.3).
+
+A plain ordered map is **not sufficient** on its own. `BTreeMap<(dh_pub, n), msg_key>` orders
+by the byte value of `dh_pub` and then by `n`, which is neither the order in which keys were
+inserted nor the order in which their messages arrived; "oldest evicted first" written over
+such a map evicts the keys with the smallest `dh_pub`, which is the wrong requirement satisfied
+by accident. The implementation keeps a map for lookup beside an insertion-order queue for age
+and keeps the two in lockstep; any other structure that meets all three requirements is
+equally conformant.
+
 Persisted state is sealed with AES-256-GCM under a key derived from the application's
 storage secret, and the AAD binds the version, the full `dh_s_pub` and a monotonically
 increasing `state_epoch`. Loading a state whose `state_epoch` is not greater than the
 last accepted one MUST be rejected — this is the rollback defence, and unlike the legacy
 `import_state` it is a protocol rule rather than caller discipline.
+
+### 7.1 Receiving MUST NOT advance the state before authentication
+
+Receiving is two phase, and that is a protocol rule rather than an implementation note:
+
+1. **Derive.** From the header together with the current state, produce the message keys it
+   selects and the transition they imply — cached skipped key consumed, receiving chain
+   advanced, or root-key step — plus the skipped keys that transition would cache. The session
+   state MUST NOT change.
+2. **Commit.** Apply that transition only after the AEAD of §4 has authenticated the message
+   under those keys and that header.
+
+A receiver MUST be able to abandon a partially processed message and leave the state exactly as
+it was: no counter moved, no chain key replaced, no skipped key cached, no cached key consumed.
+
+Why this is a rule and not an optimisation: the ratchet step of §6.1 replaces the local ratchet
+key and **both** chains. If the state advanced before authentication, a single unauthenticated
+packet carrying an attacker-chosen `dh_pub` would ratchet the receiver onto a key the honest
+sender does not hold, and that one forged message would desynchronise the session permanently.
+Deriving first and committing after authentication makes a forged header as harmless as it must
+be: it fails, and nothing moves.
+
+The consequence, stated so that no caller is surprised by it: **message keys are handed out
+before authentication**, because the caller needs one in order to authenticate. A caller that
+derives and never commits never retires that key, so the same header re-derives the same
+message key until a commit happens — it is the committed state, not the derivation, that makes
+a key single-use. Symmetrically, committing a plan against a state that has moved since MUST be
+rejected, so one plan cannot consume two messages.
 
 ---
 

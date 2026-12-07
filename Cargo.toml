@@ -35,6 +35,9 @@ base64 = "0.22"
 ed25519-dalek = { version = "3", optional = true }
 getrandom = { version = "0.4", optional = true }
 hkdf = "0.12"
+# Direct dependency because `KDF_CK` (§6.2) calls HMAC-SHA-256 itself, and this crate does not
+# hand-write cryptographic constructions. Already in the graph: `hkdf` depends on it.
+hmac = "0.12"
 ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"], optional = true }
 sha2 = "0.10"
 x25519-dalek = { version = "3", features = ["static_secrets"], optional = true }

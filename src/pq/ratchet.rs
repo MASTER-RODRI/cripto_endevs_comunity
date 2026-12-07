@@ -61,7 +61,8 @@ use core::fmt;
 use std::collections::{BTreeMap, VecDeque};
 
 use hkdf::Hkdf;
-use sha2::{Digest, Sha256};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::X25519_KEY_BYTES;
@@ -100,9 +101,6 @@ const MESSAGE_KEY_AND_NONCE_BYTES: usize = MESSAGE_KEY_BYTES + MESSAGE_NONCE_BYT
 
 /// SHA-256 output size (FIPS 180-4).
 const SHA256_BYTES: usize = 32;
-
-/// SHA-256 block size, the HMAC padding length (RFC 2104).
-const SHA256_BLOCK_BYTES: usize = 64;
 
 /// `KDF_CK` input byte that yields the message key (§6.2).
 const KDF_CK_MESSAGE: [u8; 1] = [0x01];
@@ -604,7 +602,7 @@ impl SessionState {
         }
 
         let cks = Zeroizing::new(self.cks.ok_or(RatchetError::NoSendingChain)?);
-        let (message_key, next_ck) = kdf_ck(&cks);
+        let (message_key, next_ck) = kdf_ck(&cks)?;
         let keys = message_key_material(&message_key)?;
         let header = Header::new(self.dh_s_pub, self.pn, self.ns, false);
 
@@ -751,13 +749,13 @@ impl SessionState {
         let mut ck = Zeroizing::new(ckr);
         let mut n = self.nr;
         while n < header.n() {
-            let (message_key, next_ck) = kdf_ck(&ck);
+            let (message_key, next_ck) = kdf_ck(&ck)?;
             added.push(((remote, n), message_key));
             ck = next_ck;
             n += 1;
         }
 
-        let (message_key, next_ck) = kdf_ck(&ck);
+        let (message_key, next_ck) = kdf_ck(&ck)?;
         let keys = message_key_material(&message_key)?;
         let next_nr = header.n().saturating_add(1);
 
@@ -799,7 +797,7 @@ impl SessionState {
                 let mut ck = Zeroizing::new(old_ckr);
                 let mut n = self.nr;
                 while n < header.pn() {
-                    let (message_key, next_ck) = kdf_ck(&ck);
+                    let (message_key, next_ck) = kdf_ck(&ck)?;
                     added.push(((old_remote, n), message_key));
                     ck = next_ck;
                     n += 1;
@@ -827,13 +825,13 @@ impl SessionState {
         let mut ck = Zeroizing::new(ckr);
         let mut n = 0u32;
         while n < header.n() {
-            let (message_key, next_ck) = kdf_ck(&ck);
+            let (message_key, next_ck) = kdf_ck(&ck)?;
             added.push(((remote, n), message_key));
             ck = next_ck;
             n += 1;
         }
 
-        let (message_key, next_ck) = kdf_ck(&ck);
+        let (message_key, next_ck) = kdf_ck(&ck)?;
         let keys = message_key_material(&message_key)?;
         let next_nr = header.n().saturating_add(1);
 
@@ -927,11 +925,13 @@ fn kdf_rk(
 ///
 /// The two outputs are domain-separated by the input byte, so a message key can never equal the
 /// chain key that produced it.
-fn kdf_ck(chain_key: &ChainKey) -> (Zeroizing<ChainKey>, Zeroizing<ChainKey>) {
-    (
-        Zeroizing::new(hmac_sha256(chain_key, &KDF_CK_MESSAGE)),
-        Zeroizing::new(hmac_sha256(chain_key, &KDF_CK_CHAIN)),
-    )
+fn kdf_ck(
+    chain_key: &ChainKey,
+) -> Result<(Zeroizing<ChainKey>, Zeroizing<ChainKey>), RatchetError> {
+    Ok((
+        Zeroizing::new(hmac_sha256(chain_key, &KDF_CK_MESSAGE)?),
+        Zeroizing::new(hmac_sha256(chain_key, &KDF_CK_CHAIN)?),
+    ))
 }
 
 /// §6.2: `(key ‖ nonce) = HKDF-SHA256(ikm = msg_key, info = "CN4:ratchet:msgkey", len = 44)`.
@@ -958,53 +958,31 @@ fn diffie_hellman(
     Ok(shared)
 }
 
-/// HMAC-SHA-256 (RFC 2104, FIPS 198-1).
+/// HMAC-SHA-256 (RFC 2104, FIPS 198-1), taken from the audited `hmac` crate.
 ///
-/// `hmac` is not a declared dependency of this crate and this module is the only place that
-/// needs it, so the construction is written out over `sha2` rather than growing the dependency
-/// list for twelve lines of padding. It is pinned by tests against an independent
-/// implementation (`Hkdf::extract`, whose PRK *is* `HMAC-SHA-256(salt, ikm)`) and against
-/// RFC 4231 test vectors.
+/// §6.2's `KDF_CK` is the only caller. An earlier version of this module wrote the construction
+/// out over `sha2` to avoid declaring a dependency; it produced correct output and was still
+/// the wrong call, because HMAC is exactly the construction that passes its own tests while
+/// hiding an ipad/opad or long-key mistake. `hmac` belongs to the RustCrypto stack this crate
+/// already uses (`hkdf` depends on it), so declaring it adds no crate to the dependency graph.
 ///
-/// A key longer than the hash block size is hashed first, as the RFC requires; the keys of §6
-/// are always 32 bytes, so that branch exists for correctness, not for this call site.
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; SHA256_BYTES] {
-    const IPAD: u8 = 0x36;
-    const OPAD: u8 = 0x5c;
+/// `Hmac::<Sha256>::new_from_slice` takes a key of any length by construction — a key longer
+/// than the 64-byte block is hashed first and a shorter one is zero-padded — so its error arm
+/// is unreachable. It is mapped to [`RatchetError::KeyDerivationFailed`] instead of being
+/// unwrapped, so that no input can reach a panic.
+///
+/// Zeroization caveat: `Hmac<Sha256>` does not implement `ZeroizeOnDrop` and `sha2` 0.10 has no
+/// zeroize feature, so the crate's internal pad and digest state is released without being
+/// wiped. That is the same trade the crate's existing `Hkdf` calls already make; every key this
+/// function *returns* is wrapped in [`Zeroizing`] by its caller.
+fn hmac_sha256(key: &[u8], message: &[u8]) -> Result<[u8; SHA256_BYTES], RatchetError> {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(key).map_err(|_| RatchetError::KeyDerivationFailed)?;
+    mac.update(message);
 
-    let mut key_block = Zeroizing::new([0u8; SHA256_BLOCK_BYTES]);
-    if key.len() > SHA256_BLOCK_BYTES {
-        let mut digest = Sha256::digest(key);
-        key_block[..SHA256_BYTES].copy_from_slice(&digest);
-        digest.as_mut_slice().zeroize();
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut pad = Zeroizing::new([0u8; SHA256_BLOCK_BYTES]);
-    let mut inner = Sha256::new();
-    for (byte, key_byte) in pad.iter_mut().zip(key_block.iter()) {
-        *byte = key_byte ^ IPAD;
-    }
-    inner.update(&pad[..]);
-    inner.update(message);
-    let mut inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    for (byte, key_byte) in pad.iter_mut().zip(key_block.iter()) {
-        *byte = key_byte ^ OPAD;
-    }
-    outer.update(&pad[..]);
-    // Passed as a slice: `update(inner_digest)` would copy the digest onto the stack a second
-    // time, and the copy is not the one zeroized below.
-    outer.update(inner_digest.as_slice());
-    inner_digest.as_mut_slice().zeroize();
-
-    let mut mac = outer.finalize();
     let mut out = [0u8; SHA256_BYTES];
-    out.copy_from_slice(&mac);
-    mac.as_mut_slice().zeroize();
-    out
+    out.copy_from_slice(&mac.finalize().into_bytes());
+    Ok(out)
 }
 
 // The header layout of §4 is normative, so pin it to the constants instead of trusting that
@@ -1016,9 +994,9 @@ const _: () = assert!(MESSAGE_KEY_AND_NONCE_BYTES == 44);
 
 /// Unit tests for what the public API cannot reach or cannot check from the outside.
 ///
-/// Everything else lives in `tests/pr10_pq_ratchet.rs`; what is here is the HMAC construction
-/// (checked against a second implementation), the header offsets, the private helpers, and the
-/// `u32::MAX` chain rule, which needs a state built at the counter's edge.
+/// Everything else lives in `tests/pr10_pq_ratchet.rs`; what is here is the HMAC wiring, pinned
+/// to RFC 4231 vectors, the header offsets, the private helpers, and the `u32::MAX` chain rule,
+/// which needs a state built at the counter's edge.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1049,57 +1027,66 @@ mod tests {
         state
     }
 
+    /// The single test that pins the HMAC wiring now that the `hmac` crate owns the
+    /// construction: RFC 4231 test case 2 for the ordinary path, and test case 6 for a 131-byte
+    /// key — longer than the 64-byte SHA-256 block, which is the branch a hand-written version
+    /// gets wrong and the one a "long keys are rare" argument would skip.
     #[test]
-    fn hmac_sha256_matches_rfc4231_test_case_1() {
-        let key = [0x0bu8; 20];
-        let mac = hmac_sha256(&key, b"Hi There");
+    fn hmac_sha256_matches_rfc4231_cases_2_and_6() {
         assert_eq!(
-            mac,
-            [
-                0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b,
-                0xf1, 0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c,
-                0x2e, 0x32, 0xcf, 0xf7
-            ]
-        );
-    }
-
-    #[test]
-    fn hmac_sha256_matches_rfc4231_test_case_2() {
-        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(
-            mac,
+            hmac_sha256(b"Jefe", b"what do ya want for nothing?").expect("any key length"),
             [
                 0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95,
                 0x75, 0xc7, 0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9,
                 0x64, 0xec, 0x38, 0x43
-            ]
+            ],
+            "RFC 4231 test case 2"
+        );
+
+        let long_key = [0xaau8; 131];
+        assert_eq!(
+            hmac_sha256(
+                &long_key,
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )
+            .expect("a key longer than the block is hashed first"),
+            [
+                0x60, 0xe4, 0x31, 0x59, 0x1e, 0xe0, 0xb6, 0x7f, 0x0d, 0x8a, 0x26, 0xaa, 0xcb, 0xf5,
+                0xb7, 0x7f, 0x8e, 0x0b, 0xc6, 0x21, 0x37, 0x28, 0xc5, 0x14, 0x05, 0x46, 0x04, 0x0f,
+                0x0e, 0xe3, 0x7f, 0x54
+            ],
+            "RFC 4231 test case 6"
         );
     }
 
-    #[test]
-    fn hmac_sha256_matches_hkdf_extract_for_every_key_length() {
-        // RFC 5869 extract is HMAC-SHA-256 with the salt as the key, so `hkdf`'s PRK is an
-        // independent implementation of the same function, including the "key longer than the
-        // block" branch.
-        for length in [0usize, 1, 31, 32, 33, 63, 64, 65, 200] {
-            let key: Vec<u8> = (0..length).map(|i| (i as u8).wrapping_mul(7)).collect();
-            let message = b"ratchet kdf cross-check";
-            let expected = Hkdf::<Sha256>::extract(Some(key.as_slice()), message).0;
-            assert_eq!(
-                hmac_sha256(&key, message).as_slice(),
-                expected.as_slice(),
-                "key length {length}"
-            );
-        }
-    }
-
+    /// The two `KDF_CK` inputs of §6.2, pinned to independently computed vectors so that
+    /// swapping the message-key byte for the chain-key byte cannot pass unnoticed.
     #[test]
     fn kdf_ck_separates_the_message_key_from_the_chain_key() {
         let chain_key = [0x42u8; X25519_KEY_BYTES];
-        let (message_key, next_ck) = kdf_ck(&chain_key);
-        assert_ne!(*message_key, *next_ck);
-        assert_eq!(*next_ck, hmac_sha256(&chain_key, &[0x02]));
-        assert_eq!(*message_key, hmac_sha256(&chain_key, &[0x01]));
+        let (message_key, next_ck) = kdf_ck(&chain_key).expect("kdf");
+
+        // HMAC-SHA-256(key = 0x42 × 32, message = 0x01), computed outside this crate.
+        assert_eq!(
+            *message_key,
+            [
+                0x0b, 0x17, 0x5b, 0xca, 0x35, 0x24, 0xcc, 0x73, 0x01, 0xc3, 0x39, 0x46, 0xd7, 0xe0,
+                0x0d, 0x3f, 0x00, 0x8c, 0xb1, 0x46, 0x32, 0xb7, 0x28, 0x55, 0xb3, 0x44, 0x2a, 0x73,
+                0x65, 0x40, 0x38, 0x93
+            ],
+            "msg_key = HMAC-SHA256(CK, 0x01)"
+        );
+        // HMAC-SHA-256(key = 0x42 × 32, message = 0x02).
+        assert_eq!(
+            *next_ck,
+            [
+                0x4f, 0xa9, 0x23, 0xf5, 0xd1, 0x22, 0x08, 0x01, 0x42, 0x71, 0x6b, 0xf8, 0x0f, 0xec,
+                0x49, 0x30, 0x20, 0x38, 0x15, 0xc6, 0xb1, 0x01, 0x99, 0xd1, 0xa8, 0x71, 0xe0, 0x9f,
+                0xe0, 0xa3, 0xc7, 0x20
+            ],
+            "next_CK = HMAC-SHA256(CK, 0x02)"
+        );
+        assert_ne!(*message_key, *next_ck, "the domains stay separated");
     }
 
     #[test]
@@ -1172,6 +1159,31 @@ mod tests {
         assert!(
             cache.get(&([1u8; X25519_KEY_BYTES], 5)).is_none(),
             "the next-oldest key was evicted"
+        );
+
+        // Age, not key bytes (§7): the oldest entry here has the *largest* `dh_pub`, so an
+        // ordered map used on its own would evict the wrong entry and keep this one.
+        let mut by_age = SkippedKeys::new();
+        let old_remote = [0xffu8; X25519_KEY_BYTES];
+        let young_remote = [0x00u8; X25519_KEY_BYTES];
+        by_age.insert((old_remote, 0), Zeroizing::new([9u8; 32]));
+        for n in 1..=MAX_SKIPPED_KEYS as u32 {
+            by_age.insert((young_remote, n), Zeroizing::new([8u8; 32]));
+        }
+        assert_eq!(by_age.len(), MAX_SKIPPED_KEYS);
+        assert!(
+            by_age.get(&(old_remote, 0)).is_none(),
+            "the oldest entry was evicted even though its dh_pub sorts last"
+        );
+        assert!(
+            by_age.get(&(young_remote, 1)).is_some(),
+            "the entry a byte-ordered map would have discarded survives"
+        );
+        assert!(
+            by_age
+                .get(&(young_remote, MAX_SKIPPED_KEYS as u32))
+                .is_some(),
+            "the newest entry stays"
         );
     }
 
