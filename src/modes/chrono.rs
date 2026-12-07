@@ -350,11 +350,11 @@ impl ChronoMeshNode {
             return Err(Error::VersionNoSoportada(packet.version));
         }
 
-        // Mismo rechazo de auto-reflexión que en `open_realtime`.
-        if packet.node_id == self.node_id {
-            return Err(Error::Autenticacion);
-        }
-
+        // NOTA: aquí NO se rechaza `packet.node_id == self.node_id`, a diferencia de
+        // `open_realtime`. Esta ruta existe justamente para releer los registros que el propio nodo
+        // escribió, y un nodo reiniciado con su mismo `node_id` debe poder abrir su propio WAL tras
+        // un apagón. El paquete lo elige quien llama, no un atacante en la red, así que la
+        // auto-reflexión no aplica: no hay forma de inyectarlo en el flujo en vivo por acá.
         let internal_aad = build_internal_aad_v3(
             packet.flags,
             packet.node_id,
@@ -507,8 +507,7 @@ impl ChronoMeshNode {
         for _ in 0..peer_count {
             let p_node = u32::from_be_bytes(raw[offset..offset + 4].try_into().unwrap());
             let p_epoch = u64::from_be_bytes(raw[offset + 4..offset + 12].try_into().unwrap());
-            let highest_raw =
-                u64::from_be_bytes(raw[offset + 12..offset + 20].try_into().unwrap());
+            let highest_raw = u64::from_be_bytes(raw[offset + 12..offset + 20].try_into().unwrap());
             let bitmap = u128::from_be_bytes(raw[offset + 20..offset + 36].try_into().unwrap());
             let highest_seen = if highest_raw == u64::MAX {
                 None

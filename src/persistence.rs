@@ -37,6 +37,10 @@ const MAGIC_WAL_FRAME: &[u8; 4] = b"CNWL";
 
 const SNAPSHOT_VERSION_V1: u8 = 1;
 const SNAPSHOT_VERSION_V2: u8 = 2;
+/// Snapshot v3: same field layout as v2, but the epoch semantics changed -- `export_state` no
+/// longer bumps the epoch and resuming does, so the version byte tells a reader which rule applies.
+/// Without that split, a node using the new rule would restore one epoch ahead of a 0.2.x peer.
+const SNAPSHOT_VERSION_V3: u8 = 3;
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 const MIN_SNAPSHOT_LEN: usize = MAGIC_CNST.len() + 1 + NONCE_LEN + TAG_LEN;
@@ -54,7 +58,7 @@ impl CryptoNugget {
         let mut state = encode_state_v2(self)?;
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(wrap));
         let nonce_ga = Aes256Gcm::generate_nonce(&mut OsRng);
-        let aad = snapshot_aad(SNAPSHOT_VERSION_V2, &self.context)?;
+        let aad = snapshot_aad(SNAPSHOT_VERSION_V3, &self.context)?;
         let ciphertext = cipher
             .encrypt(
                 &nonce_ga,
@@ -71,7 +75,7 @@ impl CryptoNugget {
 
         let mut out = Vec::with_capacity(MIN_SNAPSHOT_LEN + ciphertext.len() - TAG_LEN);
         out.extend_from_slice(MAGIC_CNST);
-        out.push(SNAPSHOT_VERSION_V2);
+        out.push(SNAPSHOT_VERSION_V3);
         out.extend_from_slice(nonce_ga.as_slice());
         out.extend_from_slice(&ciphertext);
         Ok(out)
@@ -96,7 +100,10 @@ impl CryptoNugget {
             return Err(Error::PaqueteCorrupto);
         }
         let version = bytes[4];
-        if version != SNAPSHOT_VERSION_V1 && version != SNAPSHOT_VERSION_V2 {
+        if version != SNAPSHOT_VERSION_V1
+            && version != SNAPSHOT_VERSION_V2
+            && version != SNAPSHOT_VERSION_V3
+        {
             return Err(Error::VersionNoSoportada(version));
         }
 
@@ -118,12 +125,24 @@ impl CryptoNugget {
         plaintext.zeroize();
         let mut restored = decoded?;
 
-        // Reanudar desde un snapshot ES avanzar la época. Si el epoch no avanza, dos importaciones
-        // del mismo snapshot producen dos ramas con idéntica (clave, seq, epoch): se reutiliza
-        // estado del ratchet, y además todo el tráfico posterior al snapshot se vuelve a aceptar.
-        restored.epoch = restored.epoch.checked_add(1).ok_or(Error::Cifrado)?;
-        if restored.epoch <= min_epoch {
-            return Err(Error::Autenticacion);
+        // The epoch rule is bound to the snapshot VERSION, not to the reader.
+        //
+        // v1/v2 were written by 0.2.x, whose `export_state` bumped the epoch. Such a snapshot
+        // therefore already carries a post-export epoch; adding one more here would place the
+        // node an epoch ahead of any 0.2.x peer, which accepts only {E, E+1}, and deadlock the
+        // channel in both directions. They are restored verbatim, exactly as 0.2.x did.
+        //
+        // v3 is written by this version, which does not bump on export. Resuming is what
+        // advances the epoch, so `saved + 1` gives exactly one increment per state generation.
+        if version >= SNAPSHOT_VERSION_V3 {
+            restored.epoch = restored.epoch.checked_add(1).ok_or(Error::Cifrado)?;
+
+            // `min_epoch` is the epoch a previous import returned (post-increment). Anything at
+            // or below it is a rollback. Legacy v1/v2 snapshots predate this rule and keep their
+            // old behaviour; a caller that needs rollback protection must re-seal them as v3.
+            if restored.epoch <= min_epoch {
+                return Err(Error::Autenticacion);
+            }
         }
         Ok(restored)
     }
@@ -164,7 +183,8 @@ fn decode_state(
     bytes: &[u8],
     expected_context: &[u8],
 ) -> Result<CryptoNugget, Error> {
-    let fixed_len = if version == SNAPSHOT_VERSION_V2 {
+    // v2 and v3 carry the two transcript hashes; v1 does not.
+    let fixed_len = if version >= SNAPSHOT_VERSION_V2 {
         32 + 32 + 8 + 8 + 8 + 32 + 32 + 4
     } else {
         32 + 32 + 8 + 8 + 8 + 4
@@ -183,7 +203,7 @@ fn decode_state(
     let rx_seq = u64::from_be_bytes(bytes[72..80].try_into().unwrap());
     let epoch = u64::from_be_bytes(bytes[80..88].try_into().unwrap());
 
-    let (tx_hash, rx_hash, len_offset) = if version == SNAPSHOT_VERSION_V2 {
+    let (tx_hash, rx_hash, len_offset) = if version >= SNAPSHOT_VERSION_V2 {
         let mut th = [0u8; 32];
         let mut rh = [0u8; 32];
         th.copy_from_slice(&bytes[88..120]);
@@ -272,8 +292,12 @@ impl DualSlotContainer {
     ///
     /// La selección usa la generación **autenticada dentro de cada ranura**, nunca los contadores
     /// del encabezado del contenedor: esos van fuera del AEAD y un atacante con escritura en disco
-    /// podía falsearlos para forzar el fallback a una ranura vieja. Aquí falsear el encabezado no
-    /// cambia el resultado.
+    /// podía falsearlos para forzar el fallback a una ranura vieja.
+    ///
+    /// Lo que esto **no** resuelve: reemplazar el contenedor entero por uno más viejo, corromper
+    /// el prefijo de generación de la ranura nueva (el fallback ante corrupción es intencional), o
+    /// borrar la ranura nueva. Para eso hace falta un ancla monotónica fuera de este archivo, del
+    /// lado de quien persiste.
     pub fn recover_latest_valid(&self, wrap_key: &[u8; 32]) -> Result<(u64, Vec<u8>), Error> {
         let mut valid: Vec<(u64, Vec<u8>)> = Vec::new();
         for slot_bytes in [&self.slot_a, &self.slot_b] {
