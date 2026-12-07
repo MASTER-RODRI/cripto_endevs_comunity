@@ -229,7 +229,15 @@ header yields an authentication failure, never a confusing success.
 
 Parsing MUST be total: every length is checked before slicing, and the parser returns a
 typed error rather than panicking. A message shorter than the 42-byte header plus the
-16-byte AEAD tag is rejected, and so are trailing bytes after the ciphertext.
+16-byte AEAD tag is rejected.
+
+The packet carries **no length field and no framing check for trailing bytes**, and this
+document previously demanded one that cannot exist. The packet is delimited by its AEAD tag: if
+bytes are appended, the tag moves and the message simply fails to authenticate. An implementation
+cannot tell an appended byte from a longer plaintext, so a receiver MUST report that case as an
+authentication failure and MUST NOT attempt to invent a separate framing error. A transport that
+needs to know a packet's extent MUST frame it before handing it to this protocol, because the
+ciphertext is not self-delimiting beyond its tag.
 
 ---
 
