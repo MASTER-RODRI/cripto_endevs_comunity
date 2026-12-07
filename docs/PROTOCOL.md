@@ -60,6 +60,7 @@ The **fingerprint** published for out-of-band verification is
 
 ```
 fingerprint = HKDF-SHA256(
+    salt = 32 × 0x00,             // RFC 5869 default, written explicitly so implementations agree
     ikm  = ik_dh.public ‖ ik_kem.encapsulation_key ‖ ik_sig.public,
     info = "CN4:fingerprint",
     len  = 32
@@ -76,16 +77,50 @@ PreKeyBundle {
     spk_dh:   [u8; 32]           // signed prekey, X25519
     spk_kem:  [u8; 1184]         // signed prekey, ML-KEM-768
     spk_id:   u32
-    spk_sig:  [u8; 64]           // Ed25519 over spk_id ‖ spk_dh ‖ spk_kem
+    spk_sig:  [u8; 64]           // Ed25519 over spk_id ‖ spk_dh ‖ spk_kem, spk_id big-endian
     opk:      Option<([u8; 32], u32)>   // one-time prekey, consumed once
 }
 ```
 
-`spk_sig` MUST be verified before the bundle is used. An `opk` MUST be removed from the
-server after a single successful handshake; reuse is a protocol violation.
+### 3.1 Byte encoding
 
-Bundle parsing MUST reject: wrong `spk_sig`, an `opk` already consumed, or an `ik_kem`
-that does not decode as a canonical ML-KEM-768 encapsulation key.
+`PreKeyBundle` has exactly one encoding, in the field order above:
+
+```
+ik_dh    32
+ik_kem   1184
+ik_sig   32
+spk_dh   32
+spk_kem  1184
+spk_id   4      u32 big-endian
+spk_sig  64
+opk_flag 1      0x00 = absent, 0x01 = present
+[opk_dh  32]    present iff opk_flag == 0x01
+[opk_id  4]     u32 big-endian, present iff opk_flag == 0x01
+```
+
+The total is **2533 bytes without** an one-time prekey and **2569 bytes with** one. An
+`opk_flag` other than `0x00` or `0x01` is rejected, and so are trailing bytes after the last
+field. `spk_id` and `opk_id` are big-endian everywhere, including inside the signature input.
+
+The fingerprint salt is the RFC 5869 default of `HashLen` zero bytes, the same convention used
+in §5.1. It is spelled out because "HKDF without a salt" is easy to implement as `salt = None`,
+as a zero-length salt, or as `salt = ikm`, and only the first of those matches this document.
+
+### 3.2 Parser rules versus server rules
+
+A stateless parser cannot know whether an one-time prekey was already consumed; that fact lives
+wherever the bundles are stored. The split is therefore explicit.
+
+Enforced by `from_bytes`: the total length is exactly 2533 or 2569; `opk_flag` is `0x00` or
+`0x01`; `ik_kem` and `spk_kem` decode as canonical ML-KEM-768 encapsulation keys; `spk_sig`
+verifies under `ik_sig` over `spk_id ‖ spk_dh ‖ spk_kem` with `spk_id` big-endian.
+
+Enforced by the application or its prekey server: an `opk` is removed after a single successful
+handshake, and presenting an already-consumed `opk_id` is a protocol violation. In this crate
+that lives in `OneTimePreKeyStore::take`, where a second `take` of the same id returns an error
+instead of silently reusing the key.
+
 Note: ML-KEM encapsulation keys are not fully validated by decoding alone; see §9.
 
 ---
