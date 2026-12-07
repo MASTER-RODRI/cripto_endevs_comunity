@@ -607,7 +607,114 @@ fn the_header_codec_is_total_and_rejects_every_other_flag_bit() {
     }
 }
 
-/// Test 9: the chain ratchet is deterministic, and a key is handed out exactly once.
+/// Test 10: one plan commits once. Two plans derived from the same state — including two plans
+/// for the *same* cached skipped key, which changes neither `nr` nor `dh_r` — commit exactly
+/// once between them, in either order (§7.1).
+///
+/// This is the reachable defect: comparing only `(nr, dh_r)` let both cached-key plans commit,
+/// handed the same message key out twice and made the second cache removal a silent no-op.
+#[test]
+fn two_plans_against_one_state_commit_exactly_once_in_either_order() {
+    for order in [[0usize, 1], [1, 0]] {
+        let base = Session::new();
+        let mut session = base;
+
+        // A sends three messages on its first chain; B consumes only the last, so the keys of
+        // messages 0 and 1 are cached and B is at `nr = 3`.
+        let first = session.a.next_message().expect("A can send");
+        let second = session.a.next_message().expect("A can send");
+        let third = session.a.next_message().expect("A can send");
+        let pending = session.b.receive(&third.0).expect("out-of-order delivery");
+        session.b.commit(pending).expect("commit");
+        assert_eq!(session.b.skipped_key_count(), 2);
+
+        let cached = [&first.0, &second.0];
+        let plans = [
+            session
+                .b
+                .receive(cached[order[0]])
+                .expect("a cached key is derivable"),
+            session
+                .b
+                .receive(cached[order[1]])
+                .expect("the same state derives the second plan"),
+        ];
+        let mut plans = plans.into_iter();
+        let first_plan = plans.next().expect("two plans");
+        let second_plan = plans.next().expect("two plans");
+
+        session
+            .b
+            .commit(first_plan)
+            .unwrap_or_else(|error| panic!("order {order:?}: the first commit failed: {error}"));
+        assert_eq!(
+            session.b.commit(second_plan).unwrap_err(),
+            RatchetError::StaleReceive,
+            "order {order:?}: the second plan derived from the same state must be rejected"
+        );
+
+        // The key each plan selected is consumed once, and one cached key is left behind.
+        assert_eq!(session.b.skipped_key_count(), 1, "order {order:?}");
+    }
+}
+
+/// Test 11: the same rule for two plans of an ordinary receiving chain and of a ratchet step,
+/// so the generation counter is not only exercised on the cached-key path.
+#[test]
+fn the_same_plan_rule_holds_for_a_chain_advance_and_a_ratchet_step() {
+    let mut session = Session::new();
+    let first = session.a.next_message().expect("A can send");
+    let second = session.a.next_message().expect("A can send");
+    let pending = session.b.receive(&first.0).expect("first delivery");
+    session.b.commit(pending).expect("commit");
+
+    // Two plans for the same receiving chain.
+    let one = session.b.receive(&second.0).expect("derivable");
+    let two = session.b.receive(&second.0).expect("derivable again");
+    session.b.commit(one).expect("the first commit is accepted");
+    assert_eq!(
+        session.b.commit(two).unwrap_err(),
+        RatchetError::StaleReceive
+    );
+
+    // Two ratchet steps derived from one state: only one may land.
+    let stranger_a = X25519SecretKey::from([0x31u8; X25519_KEY_BYTES]);
+    let stranger_b = X25519SecretKey::from([0x32u8; X25519_KEY_BYTES]);
+    let step_a = Header::new(stranger_a.public_bytes(), 0, 0, false);
+    let step_b = Header::new(stranger_b.public_bytes(), 0, 0, false);
+    let one = session.b.receive(&step_a).expect("a step is derivable");
+    let two = session
+        .b
+        .receive(&step_b)
+        .expect("a second step is derivable");
+    session.b.commit(one).expect("the first step commits");
+    assert_eq!(
+        session.b.commit(two).unwrap_err(),
+        RatchetError::StaleReceive
+    );
+}
+
+/// Test 12: at the counter bound the sending side fails with its own typed error instead of
+/// taking a unilateral step, and the receiving side refuses `n = u32::MAX` as out of range.
+///
+/// The bound itself needs 2^32 messages, so only the receiving half is reachable from here; the
+/// sending half is pinned by the in-crate `ratchet_verify` module.
+#[test]
+fn the_counter_bound_is_a_typed_refusal_and_not_a_replay_on_the_receiving_side() {
+    let mut session = Session::new();
+    let (header, _keys) = session.a.next_message().expect("A can send");
+    let pending = session.b.receive(&header).expect("first delivery");
+    session.b.commit(pending).expect("commit");
+
+    let at_the_bound = Header::new(*header.dh_pub(), header.pn(), u32::MAX, false);
+    assert_eq!(
+        session.b.receive(&at_the_bound).unwrap_err(),
+        RatchetError::MessageNumberOutOfRange,
+        "§4: n = u32::MAX is not a message number, so it is not a replay either"
+    );
+    assert_eq!(session.b.receiving_chain_length(), 1, "nothing moved");
+}
+
 ///
 /// Determinism is asserted by deriving the same chain key twice and comparing the resulting
 /// message keys; the "gone after use" half is asserted by behaviour — the second receive of the

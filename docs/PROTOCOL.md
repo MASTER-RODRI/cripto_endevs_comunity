@@ -211,8 +211,12 @@ parser rejects every set bit other than bit 1 instead of ignoring it, so a flag 
 a later version cannot be silently accepted by an older implementation.
 
 `n` and `pn` are `u32`, not `u64`. A chain of 2³² messages is far beyond any realistic
-bound; the smaller field keeps the header at 42 bytes. A chain that would exceed `u32::MAX`
-MUST force a ratchet step instead of wrapping.
+bound; the smaller field keeps the header at 42 bytes. A sending chain holds at most
+`u32::MAX` messages, numbered `0 ..= u32::MAX - 1`, so **`n = u32::MAX` is never a valid
+message number** and a receiver rejects it. When a sending chain reaches the bound the session
+cannot continue and MUST be re-established with a new handshake: §6.1 explains why there is
+deliberately no unilateral ratchet step to fall back on. A receiving counter never wraps
+either — a message behind an exhausted chain is refused, not renumbered.
 
 The **associated data** for the AEAD is
 
@@ -335,39 +339,29 @@ ratchet key that is being replaced and completes the **receiving** chain; the se
 the fresh local key and opens the **sending** chain. `our_ratchet_pub` is the `dh_pub`
 carried in the next outgoing header (§4).
 
-#### Sending-side step
+#### The sending-chain bound
 
-§4 requires a ratchet step before `n` wraps. The receiving step above cannot serve as that
-bound, because it needs a message from the peer, so a sender that receives nothing would have
-to stop sending. The sender therefore takes the unilateral half of the same ratchet, on its own
-initiative, when its sending chain is about to reach `u32::MAX`:
+A sending chain holds at most `u32::MAX` messages, numbered `0 ..= u32::MAX - 1` (§4). When it
+is full, the session **cannot continue**: sending MUST fail with a typed error that is
+distinguishable from a replay, MUST NOT wrap `n`, and MUST NOT silently drop the message. The
+session is re-established with a new handshake (§5). Nobody should expect to reach this: it is
+4.29 × 10⁹ messages inside a single chain.
 
-```
-our_ratchet_sk = fresh X25519 keypair
-(dh_send)      = X25519(our_ratchet_sk, their_current_dh_pub)
-(RK', CKs)     = HKDF-SHA256(salt = RK, ikm = dh_send, info = "CN4:ratchet:root", len = 64)
-ns             = 0
-pn             = length of the chain just closed
-```
+There is deliberately **no unilateral sending-side step**.
 
-`their_current_dh_pub` is the remote ratchet key already held in the state, `dh_r` (§7): no
-message from the peer is needed and none is awaited. The peer completes the step as the
-ordinary receiving step above when it sees the new `our_ratchet_pub`, exactly as it would for
-any other new `dh_pub`, and caches the undelivered tail of the old chain up to `pn` (§6.3) so
-that late messages stay readable.
+A sending chain is created by the *second* half of the two-call step above, from the fresh
+local ratchet key and the peer's current ratchet key. A sender that stepped on its own,
+without a message from the peer, would advance `rk` by one `KDF_RK` while the peer's `rk`
+stayed where it was. When the peer later took its receiving step it would compute `KDF_RK` from
+that stale root, derive a different receiving chain, and the session would be desynchronised
+permanently and silently. **`rk` advances only in matched pairs**, one step per side per round
+trip, each driven by a received header. This is the same reason Signal's Double Ratchet has no
+sending-side step, and it is why the counter bound is resolved by re-establishing the session
+rather than by inventing a step that cannot work.
 
-Two consequences are normative:
-
-- our sender **never emits a header with `n = u32::MAX`**. The highest `n` it sends inside one
-  chain is `u32::MAX - 1`, and the next message opens a new chain at `n = 0` with
-  `pn = u32::MAX`;
-- a receiving chain is never allowed to wrap either: once a chain is exhausted
-  (`nr = u32::MAX`), every further message on it is rejected as a replay instead of being
-  numbered `u32::MAX`.
-
-A sender that holds no remote ratchet key cannot take this step. That is only reachable for a
-responder that has never received a message (§5.3), and it is reported as a typed error rather
-than wrapping the counter.
+An earlier revision of this document specified that unilateral step. It cannot be implemented
+correctly, so it is withdrawn here rather than left as a rule that desynchronises a session
+when followed.
 
 There is no KEM in the ratchet, and this is a deliberate design decision rather than an
 omission:
@@ -460,6 +454,12 @@ SessionState {
 There is no KEM key in the session state: §6.1's ratchet is X25519 only, and the ML-KEM
 encapsulation of §5.1 is consumed once, when it produces `rk`.
 
+Two pieces of local bookkeeping above are not on the wire and not part of the persisted state:
+the skipped-key insertion order, and a **receive generation** incremented on every successful
+commit. §7.1 requires a plan made against a state that has since moved to be rejected. `nr` and
+`dh_r` cannot express that on their own, because consuming a cached skipped key changes
+neither; a counter that advances on every commit can.
+
 `skipped` is specified by **behaviour**, not by container. An implementation MUST:
 
 1. return the message key cached for a `(dh_pub, n)` pair on lookup;
@@ -517,9 +517,22 @@ rejected, so one plan cannot consume two messages.
   from the current chain key.
 - **Forward secrecy against long-term key compromise**: a leaked identity key does not
   decrypt past sessions, because session secrets came from ephemeral DH and KEM outputs.
-- **Post-compromise security**: after an attacker loses control of a device, the next
-  completed DH ratchet step produces keys the attacker cannot derive. A purely symmetric
-  ratchet does not have this property; this protocol does.
+- **Post-compromise security, one full round trip**: after an attacker loses control of a
+  device, the ratchet heals — but **not in both directions in the same step**. Concretely, for a
+  state captured at `nr = 1, ns = 1`:
+
+  - the captured state **can** still derive and open the peer-to-victim message that arrives
+    immediately after the next completed DH ratchet step. That derivation needs only the
+    captured `rk`, the captured `dh_s_sk` and the public header, all of which the attacker
+    holds;
+  - it **cannot** open the victim-to-peer messages of that step: those come from a fresh local
+    ratchet secret generated after the capture;
+  - after a **second** completed step it opens neither direction.
+
+  Healing therefore completes after one full round trip, not after one step. Until the peer
+takes its own next ratchet step, one direction remains readable to a state captured before the
+step. A purely symmetric ratchet heals in no direction at all; this protocol restores secrecy
+within one round trip, which is the real guarantee and the one stated here.
 - **Post-quantum resistance of session establishment**: recovering the session key of §5
   requires breaking both X25519 and ML-KEM. This covers establishment only; the ratchet of
   §6 is classical, and §9 says what that means.
@@ -547,6 +560,11 @@ State this plainly to users; do not let the README imply otherwise.
   independently audited. The hybrid construction means a *break* of ML-KEM alone does not
   break the protocol, but a *memory-safety bug* in the implementation is outside the
   hybrid argument entirely.
+- **No instant, both-directions post-compromise security.** §8 states the measured property:
+  healing takes one full round trip, and a state captured immediately before a ratchet step
+  can still read the first message the victim receives in that step, in that direction, until
+  the peer takes its own next ratchet step. An attacker who retains the captured state gets
+  one direction of that one step, not the session.
 - **No protection against a compromised endpoint.** Malware on either device defeats any
   end-to-end protocol.
 - **ML-KEM key validation is partial.** Decoding checks structure, not that a key is

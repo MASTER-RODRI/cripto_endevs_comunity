@@ -133,8 +133,9 @@ type SkippedKeyId = (RatchetPublicKey, u32);
 /// header, replay and skip-bound failures that neither of them has, and a typed error per
 /// condition is what keeps a caller from mistaking "replayed" for "decrypt failed".
 ///
-/// Every variant is reachable from network input except [`RatchetError::StaleReceive`] and
-/// [`RatchetError::InitialRatchetKeyMismatch`], which are caller errors.
+/// Every variant is reachable from network input except [`RatchetError::StaleReceive`],
+/// [`RatchetError::ChainExhausted`] and [`RatchetError::InitialRatchetKeyMismatch`], which are
+/// caller and session-lifetime errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RatchetError {
     /// The input was shorter than the fixed 42-byte header of §4.
@@ -167,9 +168,19 @@ pub enum RatchetError {
     /// There is no sending chain yet: the responder must receive the initiator's first message
     /// before it can send (§5.3).
     NoSendingChain,
-    /// The sending chain reached `u32::MAX` and there is no remote ratchet key to start a new
-    /// one against (§4).
-    SendingChainExhausted,
+    /// The local sending chain is full: it holds `u32::MAX` messages, numbered `0 ..=
+    /// u32::MAX - 1` (§4, §6.1).
+    ///
+    /// Distinct from [`RatchetError::Replay`], which is about a *receiving* chain and a key
+    /// that is gone, and from [`RatchetError::MessageNumberOutOfRange`], which is a header
+    /// number no sender may emit. There is deliberately no unilateral ratchet step to fall
+    /// back on (§6.1): the session cannot continue and must be re-established with a new
+    /// handshake.
+    ChainExhausted,
+    /// The header carried `n = u32::MAX`, which §4 excludes: a chain holds at most `u32::MAX`
+    /// messages, numbered `0 ..= u32::MAX - 1`, so that value is not a message number any
+    /// honest sender can emit.
+    MessageNumberOutOfRange,
     /// An X25519 Diffie-Hellman produced the all-zero output, i.e. the peer's ratchet key was
     /// a low-order point (RFC 7748).
     NonContributoryKeyAgreement,
@@ -213,9 +224,13 @@ impl fmt::Display for RatchetError {
             RatchetError::NoSendingChain => {
                 write!(f, "there is no sending chain yet: receive a message first")
             }
-            RatchetError::SendingChainExhausted => write!(
+            RatchetError::ChainExhausted => write!(
                 f,
-                "the sending chain reached u32::MAX with no remote ratchet key to step against"
+                "the sending chain is full at u32::MAX messages: the session cannot continue and must be re-established"
+            ),
+            RatchetError::MessageNumberOutOfRange => write!(
+                f,
+                "n = u32::MAX is not a valid message number: a chain holds at most u32::MAX messages"
             ),
             RatchetError::NonContributoryKeyAgreement => {
                 write!(f, "X25519 key agreement produced an all-zero shared secret")
@@ -391,8 +406,7 @@ pub struct PendingReceive {
     keys: MessageKeys,
     transition: Transition,
     added: Vec<(SkippedKeyId, Zeroizing<[u8; X25519_KEY_BYTES]>)>,
-    expected_nr: u32,
-    expected_remote: Option<RatchetPublicKey>,
+    expected_generation: u64,
 }
 
 impl PendingReceive {
@@ -407,7 +421,7 @@ impl fmt::Debug for PendingReceive {
         f.debug_struct("PendingReceive")
             .field("keys", &self.keys)
             .field("skipped", &self.added.len())
-            .field("expected_nr", &self.expected_nr)
+            .field("expected_generation", &self.expected_generation)
             .finish()
     }
 }
@@ -516,6 +530,13 @@ pub struct SessionState {
     nr: u32,
     pn: u32,
     skipped: SkippedKeys,
+    /// Receive generation: incremented on every successful [`SessionState::commit`] (§7.1).
+    ///
+    /// A plan carries the generation it was derived against, so a plan made before any other
+    /// commit is rejected afterwards. `nr` and `dh_r` alone cannot express this: consuming a
+    /// cached skipped key changes neither, and without this counter two plans for the same
+    /// cached key would both commit and hand out the same message key twice.
+    generation: u64,
 }
 
 impl SessionState {
@@ -543,6 +564,7 @@ impl SessionState {
             nr: 0,
             pn: 0,
             skipped: SkippedKeys::new(),
+            generation: 0,
         })
     }
 
@@ -582,6 +604,7 @@ impl SessionState {
             nr: 0,
             pn: 0,
             skipped: SkippedKeys::new(),
+            generation: 0,
         })
     }
 
@@ -590,15 +613,18 @@ impl SessionState {
     /// The returned header must be sent with the message it belongs to; `n` is its position in
     /// the current sending chain and `pn` the length of the previous one.
     ///
-    /// A chain that reaches `u32::MAX` forces a ratchet step of the sending chain instead of
-    /// wrapping (§4). That step is the standard unilateral half of the Double Ratchet: a fresh
-    /// local ratchet keypair and one `KDF_RK` against the current remote key, which the peer
-    /// completes as an ordinary receiving step when it sees the new `dh_pub`. It never raises
-    /// `n` past `u32::MAX`, and it can only fail when there is no remote key to step against —
-    /// which needs `u32::MAX` messages sent inside a session that never received one.
+    /// A sending chain holds at most [`u32::MAX`] messages, numbered `0 ..= u32::MAX - 1`
+    /// (§4).
+    ///
+    /// When it is full this returns [`RatchetError::ChainExhausted`] and changes nothing. There
+    /// is deliberately **no unilateral ratchet step** to fall back on: a sending chain is
+    /// created by the second half of a two-call step (§6.1), so advancing `rk` on one side
+    /// alone would leave the two roots one `KDF_RK` apart and desynchronise the session for
+    /// good. Reaching the bound means the session cannot continue and must be re-established
+    /// with a new handshake.
     pub fn next_message(&mut self) -> Result<(Header, MessageKeys), RatchetError> {
         if self.ns == u32::MAX {
-            self.step_sending_chain()?;
+            return Err(RatchetError::ChainExhausted);
         }
 
         let cks = Zeroizing::new(self.cks.ok_or(RatchetError::NoSendingChain)?);
@@ -624,9 +650,16 @@ impl SessionState {
     ///    the rest of the old chain up to the sender's `pn` so late messages of the previous
     ///    chain stay decryptable.
     ///
+    /// `n = u32::MAX` is not a message number at all (§4) and is rejected before any path is
+    /// taken, with [`RatchetError::MessageNumberOutOfRange`].
+    ///
     /// Nothing is committed here: call [`SessionState::commit`] once the message has
     /// authenticated.
     pub fn receive(&self, header: &Header) -> Result<PendingReceive, RatchetError> {
+        if header.n() == u32::MAX {
+            return Err(RatchetError::MessageNumberOutOfRange);
+        }
+
         let id: SkippedKeyId = (*header.dh_pub(), header.n());
         if let Some(cached) = self.skipped.get(&id) {
             let message_key = Zeroizing::new(**cached);
@@ -634,8 +667,7 @@ impl SessionState {
                 keys: message_key_material(&message_key)?,
                 transition: Transition::ConsumeSkipped(id),
                 added: Vec::new(),
-                expected_nr: self.nr,
-                expected_remote: self.dh_r,
+                expected_generation: self.generation,
             });
         }
 
@@ -650,17 +682,21 @@ impl SessionState {
     /// Call this only after the message authenticated. A plan derived from a state that has
     /// moved since is rejected with [`RatchetError::StaleReceive`], so a double commit cannot
     /// consume two messages with one plan.
+    ///
+    /// "Moved" is tracked by the receive generation, which every successful commit increments,
+    /// rather than by `(nr, dh_r)`: a [`Transition::ConsumeSkipped`] plan changes neither of
+    /// those, and comparing only them let two plans for the same cached key both commit — the
+    /// same message key handed out twice and a second `remove` that was a silent no-op.
     pub fn commit(&mut self, pending: PendingReceive) -> Result<(), RatchetError> {
         let PendingReceive {
             keys,
             transition,
             added,
-            expected_nr,
-            expected_remote,
+            expected_generation,
         } = pending;
         drop(keys);
 
-        if self.nr != expected_nr || self.dh_r != expected_remote {
+        if self.generation != expected_generation {
             return Err(RatchetError::StaleReceive);
         }
 
@@ -688,6 +724,12 @@ impl SessionState {
         for (id, key) in added {
             self.skipped.insert(id, key);
         }
+
+        // Every successful commit moves the state to a new generation, so a plan derived
+        // before it is rejected by the check above. Saturating is deliberate: a wrap would
+        // make an old plan's expectation match again, and 2^64 committed messages is not
+        // reachable — the `u32` counters of §4 bound a session long before this.
+        self.generation = self.generation.saturating_add(1);
         Ok(())
     }
 
@@ -729,9 +771,9 @@ impl SessionState {
         if self.nr == u32::MAX || header.n() < self.nr {
             // `n < nr` is a message behind the chain: either it was already consumed or it was
             // never cached, and either way its key is gone. `nr == u32::MAX` means this chain
-            // is exhausted: `n` could only be `u32::MAX`, which our own sender never emits — it
-            // ratchets instead (§4) — so a peer that sends it is treated as a replay rather
-            // than wrapping the counter.
+            // is exhausted, so every remaining `n` is behind it — the counter never wraps.
+            // (`n = u32::MAX` itself never reaches here: it is not a message number at all and
+            // `receive` rejects it before selecting a path.)
             return Err(RatchetError::Replay {
                 n: header.n(),
                 chain_length: self.nr,
@@ -766,8 +808,7 @@ impl SessionState {
                 nr: next_nr,
             }),
             added,
-            expected_nr: self.nr,
-            expected_remote: self.dh_r,
+            expected_generation: self.generation,
         })
     }
 
@@ -807,13 +848,16 @@ impl SessionState {
 
         // Receiving chain: the local ratchet key being replaced, plus the new peer key.
         let dh_recv = Zeroizing::new(diffie_hellman(&self.dh_s_sk, &remote)?);
-        let (rk, ckr) = kdf_rk(&self.rk, &dh_recv)?;
+        // The intermediate root key is the salt of the second half below, so it is wrapped in
+        // `Zeroizing` instead of being shadowed and left on the stack.
+        let (intermediate_rk, ckr) = kdf_rk(&self.rk, &dh_recv)?;
+        let intermediate_rk = Zeroizing::new(intermediate_rk);
 
         // Sending chain: a fresh local ratchet keypair, plus the same peer key.
         let fresh = X25519SecretKey::generate().map_err(|_| RatchetError::EntropyUnavailable)?;
         let dh_s_pub = fresh.public_bytes();
         let dh_send = Zeroizing::new(diffie_hellman(&fresh, &remote)?);
-        let (rk, cks) = kdf_rk(&rk, &dh_send)?;
+        let (rk, cks) = kdf_rk(&intermediate_rk, &dh_send)?;
 
         // The new chain starts at zero, so every message before this one is skipped.
         if header.n() > MAX_SKIP {
@@ -848,28 +892,8 @@ impl SessionState {
                 nr: next_nr,
             }),
             added,
-            expected_nr: self.nr,
-            expected_remote: self.dh_r,
+            expected_generation: self.generation,
         })
-    }
-
-    /// The unilateral sending-side ratchet step §4 requires when a chain would exceed
-    /// `u32::MAX`.
-    fn step_sending_chain(&mut self) -> Result<(), RatchetError> {
-        let remote = self.dh_r.ok_or(RatchetError::SendingChainExhausted)?;
-        let fresh = X25519SecretKey::generate().map_err(|_| RatchetError::EntropyUnavailable)?;
-        let dh_s_pub = fresh.public_bytes();
-        let dh_out = Zeroizing::new(diffie_hellman(&fresh, &remote)?);
-        let (rk, cks) = kdf_rk(&self.rk, &dh_out)?;
-
-        // `X25519SecretKey` zeroizes the replaced key when it drops here.
-        self.rk = rk;
-        self.cks = Some(cks);
-        self.dh_s_sk = fresh;
-        self.dh_s_pub = dh_s_pub;
-        self.pn = self.ns;
-        self.ns = 0;
-        Ok(())
     }
 }
 
@@ -896,6 +920,7 @@ impl fmt::Debug for SessionState {
             .field("nr", &self.nr)
             .field("pn", &self.pn)
             .field("skipped", &self.skipped.len())
+            .field("generation", &self.generation)
             .finish()
     }
 }
@@ -994,38 +1019,12 @@ const _: () = assert!(MESSAGE_KEY_AND_NONCE_BYTES == 44);
 
 /// Unit tests for what the public API cannot reach or cannot check from the outside.
 ///
-/// Everything else lives in `tests/pr10_pq_ratchet.rs`; what is here is the HMAC wiring, pinned
-/// to RFC 4231 vectors, the header offsets, the private helpers, and the `u32::MAX` chain rule,
-/// which needs a state built at the counter's edge.
+/// Everything else lives in `tests/pr10_pq_ratchet.rs` and in the sibling `ratchet_verify`
+/// module; what is here is the HMAC wiring pinned to RFC 4231 vectors, the `KDF_CK` separation,
+/// the `KDF_RK` salt rule, the cache eviction rule and the header offsets.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pq::handshake::initial_message;
-    use crate::pq::{IDENTITY_SEED_BYTES, Identity, PreKeyBundle, SignedPreKey};
-
-    const SPK_ID: u32 = 9;
-
-    /// A real handshake, because [`SessionSecrets`] has no test constructor and the state of
-    /// §7 is only ever built from one.
-    fn session_fixture() -> (SessionSecrets, X25519SecretKey) {
-        let responder = Identity::from_seed(&[5u8; IDENTITY_SEED_BYTES]);
-        let initiator = Identity::from_seed(&[3u8; IDENTITY_SEED_BYTES]);
-        let spk_secret = X25519SecretKey::from([0x20u8; X25519_KEY_BYTES]);
-        let spk = SignedPreKey::sign(&responder, SPK_ID, spk_secret.public_bytes());
-        let bundle = PreKeyBundle::new(&responder, &spk, None).expect("bundle");
-        let ephemeral = X25519SecretKey::from([0x11u8; X25519_KEY_BYTES]);
-        let (_message, secrets) =
-            initial_message(&initiator, &bundle, &ephemeral).expect("handshake");
-        (secrets, spk_secret)
-    }
-
-    fn state_for_counter_edge() -> SessionState {
-        let (secrets, _spk) = session_fixture();
-        let mut state = SessionState::for_initiator(&secrets).expect("initiator state");
-        // Only reachable from inside the module: the public API needs 2^32-1 messages.
-        state.ns = u32::MAX;
-        state
-    }
 
     /// The single test that pins the HMAC wiring now that the `hmac` crate owns the
     /// construction: RFC 4231 test case 2 for the ordinary path, and test case 6 for a 131-byte
@@ -1102,34 +1101,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sending_chain_at_u32_max_ratchets_instead_of_wrapping() {
-        // §4: a chain that would exceed `u32::MAX` MUST force a ratchet step instead of
-        // wrapping. The step replaces the local ratchet key and restarts `ns` at zero.
-        let mut state = state_for_counter_edge();
-        let before_public = *state.sending_public_key();
-        let before_rk = state.rk;
-
-        let (header, _keys) = state.next_message().expect("a step, not an error");
-        assert_eq!(header.n(), 0, "the chain restarted");
-        assert_ne!(*header.dh_pub(), before_public, "a fresh ratchet key");
-        assert_eq!(header.pn(), u32::MAX, "the previous chain was full");
-        assert_ne!(state.rk, before_rk, "the root key advanced");
-        assert_eq!(state.sending_chain_length(), 1);
-    }
-
-    #[test]
-    fn a_responder_without_a_remote_key_cannot_step_its_sending_chain() {
-        let (secrets, spk_secret) = session_fixture();
-        let mut state =
-            SessionState::for_responder(&secrets, &spk_secret).expect("responder state");
-        state.ns = u32::MAX;
-        assert_eq!(
-            state.next_message().unwrap_err(),
-            RatchetError::SendingChainExhausted
-        );
-    }
-
-    #[test]
     fn the_skipped_cache_evicts_the_oldest_entry_first() {
         let mut cache = SkippedKeys::new();
         for n in 0..(MAX_SKIPPED_KEYS as u32 + 5) {
@@ -1197,3 +1168,10 @@ mod tests {
         assert_eq!(HEADER_BYTES, 42);
     }
 }
+
+/// Verification that needs the private fields of [`SessionState`] — state snapshots, the
+/// plan-interlacing matrix, the post-compromise measurement and the root-ratchet ordering —
+/// kept in its own file so the inline module above stays about the primitives.
+#[cfg(test)]
+#[path = "ratchet_verify.rs"]
+mod ratchet_verify;
