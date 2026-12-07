@@ -133,3 +133,5 @@ The precise statement, now reflected in README/SECURITY, is: it is a symmetric r
 **E17 — E13 is moot.** `PreKeyBundle::new` can only place `ik_kem`, which is always canonical because it comes from an `Identity`, so no self-produced bundle can now be rejected by its own parser. The producer/consumer asymmetry E13 recorded no longer exists.
 
 **E18 — open spec/repo disagreement, routed to T8:** `docs/PROTOCOL.md` §10 stated that `tests/vectors/ratchet_v4.json` ships. That file does not exist yet; T8 creates it.
+
+**E18 resolved** — `docs/PROTOCOL.md` §10 no longer claims `tests/vectors/ratchet_v4.json` ships. It states that the file does not exist yet, that T8 creates it, and that until then the section is a commitment rather than a description, so no implementation can claim conformance against something absent.

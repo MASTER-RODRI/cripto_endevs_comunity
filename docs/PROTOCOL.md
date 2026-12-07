@@ -454,8 +454,11 @@ State this plainly to users; do not let the README imply otherwise.
 
 ## 10. Test vectors
 
-`tests/vectors/ratchet_v4.json` ships deterministic vectors generated from fixed seeds,
-covering:
+`tests/vectors/ratchet_v4.json` will carry deterministic vectors generated from fixed seeds.
+It does **not exist yet** — task T8 creates it — and until then this section is a commitment, not
+a description. No implementation should claim conformance against a file that is not there.
+
+Covering:
 
 1. handshake with and without an OPK,
 2. three consecutive ratchet steps,
