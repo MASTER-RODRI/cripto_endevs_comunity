@@ -308,7 +308,7 @@ impl CryptoNugget {
     ) {
         let mut hasher = Sha256::new();
         hasher.update(b"CryptoNugget:Transcript:v1");
-        hasher.update(&*acc);
+        hasher.update(*acc);
         hasher.update(epoch.to_be_bytes());
         hasher.update(seq.to_be_bytes());
         hasher.update(nonce);

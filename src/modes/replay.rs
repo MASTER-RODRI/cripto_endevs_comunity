@@ -1,14 +1,18 @@
 //! `ReplayWindowChannel`: canal con ventana anti-replay y entrega fuera de orden.
 //!
-//! Mejoras de seguridad v0.4:
-//! - Eliminación del límite de cumpleaños de 2^32 mensajes por nonces aleatorios (NIST SP 800-38D):
-//!   Ahora emplea **Deterministic Counter Masking** (`nonce_mask ^ seq`), garantizando CERO colisiones
-//!   de nonces hasta 2^64 mensajes y eliminando syscalls a `OsRng` en cada paquete.
-//! - Acumulador SHA-256 conmutativo/ordenado para auditar pérdidas en ventanas fuera de orden.
+//! Modelo de nonces (NIST SP 800-38D):
+//! - Nonce **aleatorio de 96 bits por paquete**, generado con el CSPRNG del sistema operativo y
+//!   transportado en el wire. El receptor lo consume tal cual; GCM autentica el ciphertext.
+//! - El esquema anterior derivaba el nonce del contador (`nonce_mask ^ seq`) manteniendo la clave
+//!   estática. Eso producía la MISMA tupla (clave, nonce) en instancias distintas o tras un
+//!   reinicio del proceso: se reutilizaba el keystream y quedaba recuperable la clave de
+//!   autenticación GHASH, lo que permitía forjar paquetes.
+//! - Riesgo residual acotado por el bound de cumpleaños de un nonce de 96 bits (~2^32 paquetes
+//!   con la misma clave), el mismo supuesto que NIST SP 800-38D admite para claves estáticas.
 
 use aes_gcm::{
     Aes256Gcm, Key, Nonce,
-    aead::{Aead, KeyInit, Payload},
+    aead::{Aead, AeadCore, KeyInit, OsRng, Payload},
 };
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -24,8 +28,6 @@ const MAX_WINDOW: u64 = 128;
 pub struct ReplayWindowChannel {
     tx_key: [u8; 32],
     rx_key: [u8; 32],
-    tx_nonce_mask: [u8; NONCE_LEN],
-    rx_nonce_mask: [u8; NONCE_LEN],
     tx_seq: u64,
     highest_seen: Option<u64>,
     seen_bitmap: u128,
@@ -65,38 +67,22 @@ impl ReplayWindowChannel {
         let hkdf = Hkdf::<Sha256>::new(Some(&salt), seed.as_bytes());
         let mut key_a = [0u8; 32];
         let mut key_b = [0u8; 32];
-        let mut mask_a = [0u8; NONCE_LEN];
-        let mut mask_b = [0u8; NONCE_LEN];
         hkdf.expand(b"window-key:a", &mut key_a).unwrap();
         hkdf.expand(b"window-key:b", &mut key_b).unwrap();
-        hkdf.expand(b"window-mask:a", &mut mask_a).unwrap();
-        hkdf.expand(b"window-mask:b", &mut mask_b).unwrap();
 
-        let (tx_key, rx_key, tx_nonce_mask, rx_nonce_mask) = match role {
-            Role::Initiator => (key_a, key_b, mask_a, mask_b),
-            Role::Responder => (key_b, key_a, mask_b, mask_a),
+        let (tx_key, rx_key) = match role {
+            Role::Initiator => (key_a, key_b),
+            Role::Responder => (key_b, key_a),
         };
 
         Ok(Self {
             tx_key,
             rx_key,
-            tx_nonce_mask,
-            rx_nonce_mask,
             tx_seq: 0,
             highest_seen: None,
             seen_bitmap: 0,
             window,
         })
-    }
-
-    #[inline]
-    fn compute_nonce(mask: &[u8; NONCE_LEN], seq: u64) -> [u8; NONCE_LEN] {
-        let mut nonce = *mask;
-        let seq_bytes = seq.to_be_bytes();
-        for i in 0..8 {
-            nonce[4 + i] ^= seq_bytes[i];
-        }
-        nonce
     }
 
     pub fn seal(&mut self, plaintext: &[u8], aad: &[u8]) -> Result<Packet, Error> {
@@ -105,7 +91,12 @@ impl ReplayWindowChannel {
         let flags = if aad.is_empty() { 0 } else { FLAG_AAD_PRESENT };
         let internal_aad = build_internal_aad_v2(flags, sequence, aad)?;
 
-        let nonce = Self::compute_nonce(&self.tx_nonce_mask, sequence);
+        // Nonce aleatorio por paquete. Con clave estática, un nonce determinista reutiliza la
+        // tupla (clave, nonce) entre instancias y reinicios: keystream reuse + GHASH recoverable.
+        let generated = Aes256Gcm::generate_nonce(&mut OsRng);
+        let mut nonce = [0u8; NONCE_LEN];
+        nonce.copy_from_slice(generated.as_slice());
+
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.tx_key));
         let ciphertext = cipher
             .encrypt(

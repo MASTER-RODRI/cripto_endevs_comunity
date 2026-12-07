@@ -70,7 +70,7 @@ fn snapshot_has_versioned_magic_layout_and_is_authenticated() {
     let mut snapshot = alice.export_state(&wrap).unwrap();
 
     assert_eq!(&snapshot[..4], b"CNST");
-    assert_eq!(snapshot[4], 1);
+    assert_eq!(snapshot[4], 2, "current snapshot format is v2");
     assert!(snapshot.len() > 4 + 1 + 12 + 16);
 
     let last = snapshot.len() - 1;

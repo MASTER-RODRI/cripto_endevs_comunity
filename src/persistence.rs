@@ -48,8 +48,9 @@ const MIN_SNAPSHOT_LEN: usize = MAGIC_CNST.len() + 1 + NONCE_LEN + TAG_LEN;
 impl CryptoNugget {
     /// Exporta un snapshot cifrado y autenticado del estado del canal ordenado (Formato v2 con SHA-256).
     pub fn export_state(&mut self, wrap: &[u8; 32]) -> Result<Vec<u8>, Error> {
-        self.epoch = self.epoch.checked_add(1).ok_or(Error::Cifrado)?;
-
+        // Exportar NO avanza el epoch: exportar es observar el estado, no hacerlo avanzar.
+        // Avanzarlo aquí dejaba al peer permanentemente rechazado tras dos exports sin recepción
+        // intermedia, porque el receptor solo acepta las épocas {E, E+1}.
         let mut state = encode_state_v2(self)?;
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(wrap));
         let nonce_ga = Aes256Gcm::generate_nonce(&mut OsRng);
@@ -77,7 +78,20 @@ impl CryptoNugget {
     }
 
     /// Importa un snapshot cifrado (acepta v1 y v2) y lo deja bloqueado hasta `mark_resumed()`.
+    /// No aplica cota anti-rollback; para eso usá [`Self::import_state_monotonic`].
     pub fn import_state(bytes: &[u8], wrap: &[u8; 32], context: &[u8]) -> Result<Self, Error> {
+        Self::import_state_monotonic(bytes, wrap, context, 0)
+    }
+
+    /// Importa un snapshot exigiendo que la época restaurada quede estrictamente por encima de
+    /// `min_epoch`. Pasá el último epoch que ya aceptaste para bloquear un rollback: reimportar un
+    /// snapshot viejo queda rechazado.
+    pub fn import_state_monotonic(
+        bytes: &[u8],
+        wrap: &[u8; 32],
+        context: &[u8],
+        min_epoch: u64,
+    ) -> Result<Self, Error> {
         if bytes.len() < MIN_SNAPSHOT_LEN || &bytes[..4] != MAGIC_CNST {
             return Err(Error::PaqueteCorrupto);
         }
@@ -102,7 +116,16 @@ impl CryptoNugget {
 
         let decoded = decode_state(version, &plaintext, context);
         plaintext.zeroize();
-        decoded
+        let mut restored = decoded?;
+
+        // Reanudar desde un snapshot ES avanzar la época. Si el epoch no avanza, dos importaciones
+        // del mismo snapshot producen dos ramas con idéntica (clave, seq, epoch): se reutiliza
+        // estado del ratchet, y además todo el tráfico posterior al snapshot se vuelve a aceptar.
+        restored.epoch = restored.epoch.checked_add(1).ok_or(Error::Cifrado)?;
+        if restored.epoch <= min_epoch {
+            return Err(Error::Autenticacion);
+        }
+        Ok(restored)
     }
 
     /// Confirma explícitamente que el operador acepta reanudar desde snapshot.
@@ -246,23 +269,34 @@ impl DualSlotContainer {
 
     /// Intenta recuperar la generación más reciente. Si la ranura más reciente se corrompió por un
     /// apagón a mitad de escritura, hace fallback automático e inmediato a la ranura anterior.
+    ///
+    /// La selección usa la generación **autenticada dentro de cada ranura**, nunca los contadores
+    /// del encabezado del contenedor: esos van fuera del AEAD y un atacante con escritura en disco
+    /// podía falsearlos para forzar el fallback a una ranura vieja. Aquí falsear el encabezado no
+    /// cambia el resultado.
     pub fn recover_latest_valid(&self, wrap_key: &[u8; 32]) -> Result<(u64, Vec<u8>), Error> {
-        let primary_first = if self.generation_a >= self.generation_b {
-            [(&self.slot_a, self.generation_a), (&self.slot_b, self.generation_b)]
-        } else {
-            [(&self.slot_b, self.generation_b), (&self.slot_a, self.generation_a)]
-        };
-
-        for (slot_bytes, expected_gen) in primary_first {
-            if !slot_bytes.is_empty() && expected_gen > 0 {
-                if let Ok((gen_val, data)) = Self::open_slot(slot_bytes, wrap_key) {
-                    if gen_val == expected_gen {
-                        return Ok((gen_val, data));
-                    }
-                }
+        let mut valid: Vec<(u64, Vec<u8>)> = Vec::new();
+        for slot_bytes in [&self.slot_a, &self.slot_b] {
+            if slot_bytes.is_empty() {
+                continue;
+            }
+            if let Ok(entry) = Self::open_slot(slot_bytes, wrap_key) {
+                valid.push(entry);
             }
         }
-        Err(Error::PaqueteCorrupto)
+
+        let best_idx = valid
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (generation, _))| *generation)
+            .map(|(idx, _)| idx)
+            .ok_or(Error::PaqueteCorrupto)?;
+
+        let (generation, data) = valid.swap_remove(best_idx);
+        for (_, mut discarded) in valid {
+            discarded.zeroize();
+        }
+        Ok((generation, data))
     }
 
     /// Serializa ambas ranuras A y B en un único buffer listo para guardarse en disco o BD.

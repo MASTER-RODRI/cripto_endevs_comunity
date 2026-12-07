@@ -274,6 +274,13 @@ impl ChronoMeshNode {
             return Err(Error::VersionNoSoportada(packet.version));
         }
 
+        // Auto-reflexión: emisor y receptor comparten `node_id`, así que la clave y el nonce
+        // derivados coinciden y un paquete reflejado se autenticaría a sí mismo. Se rechaza por
+        // origen: la derivación no puede separar direcciones sin conocer al par en el sellado.
+        if packet.node_id == self.node_id {
+            return Err(Error::Autenticacion);
+        }
+
         if now_ms.abs_diff(packet.timestamp_ms) > self.max_time_drift_ms {
             return Err(Error::TiempoExpiradoOInvalido);
         }
@@ -341,6 +348,11 @@ impl ChronoMeshNode {
     ) -> Result<Vec<u8>, Error> {
         if packet.version != WIRE_VERSION_V3 {
             return Err(Error::VersionNoSoportada(packet.version));
+        }
+
+        // Mismo rechazo de auto-reflexión que en `open_realtime`.
+        if packet.node_id == self.node_id {
+            return Err(Error::Autenticacion);
         }
 
         let internal_aad = build_internal_aad_v3(

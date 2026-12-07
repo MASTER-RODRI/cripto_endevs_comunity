@@ -1,0 +1,87 @@
+# Feature: PQ Double Ratchet (`feat/pq-double-ratchet`)
+
+Convert `cripto_endevs_comunity` from a symmetric-only lockstep channel into a
+two-party, post-quantum hybrid **Double Ratchet** (X25519 + ML-KEM-768) with real
+forward secrecy, post-compromise security, and a published spec + test vectors.
+Target: `0.3.0`. Wire format: `v3` (v1/v2 remain readable inbound).
+
+---
+
+## Specs
+
+**S1** — end-to-end, ratcheting, fast to integrate
+> "sea un cifrado extremo a extremo de rapida integracion que funcione como trinquete"
+
+**S2** — correct, and actually delivering what it claims
+> "que funcione correctamente y cumpla con lo que debe de cumplir"
+
+**S3** — post-quantum, efficient and agile
+> "podemos usar la preparacion post cuantica?? pero que sea eficiente y agil??"
+
+**S4** — tests and verification are authorized and expected
+> "puedes realziar pruebas y todo lo que necesites"
+
+**S5** — community-oriented, improves the security of real communications
+> "quiero que el proyecto sea para la comunidad pero que ayude a la seguridad de comunicaciones"
+
+**S6** — path toward becoming a standard
+> "seria genialq eu pudiera os llegar a ser un estandar para cifrado, habria forma??"
+
+**S7** — chosen scope: full redesign
+> "C — Rediseño completo: Double Ratchet híbrido X25519+ML-KEM-768"
+
+**S8** — full redesign description adopted verbatim
+> "Todo lo anterior, más ratchet DH con PQXDH, forward secrecy real ante compromiso del seed y post-compromise security. Nueva API, wire format nuevo, spec escrita + vectores de prueba. Es trabajo de varias sesiones y una revisión grande."
+
+---
+
+## Tasks
+
+| ID | Task | Spec | Route | Commit |
+|----|------|------|-------|--------|
+| T1 | Fase 0 correctness fixes on existing modes: random nonce in `ReplayWindowChannel`, epoch advance on import, generations inside AAD, TX/RX direction separation in chrono | S2 | inline | — |
+| T2 | Add PQ dependency stack (`x25519-dalek`, `ed25519-dalek`, `ml-kem`, `subtle`) behind a `pq` feature that is on by default; keep MSRV and no-`unsafe` | S3, S7 | inline | — |
+| T3 | Write `docs/PROTOCOL.md`: wire format v3, Double Ratchet construction, security model, threat model, explicit non-goals and non-guarantees | S6 | inline | — |
+| T4 | Identity + prekeys module: X25519 identity key, ML-KEM-768 identity, Ed25519-signed prekeys, one-time prekey store with single-use semantics | S7 | worker | — |
+| T5 | PQXDH initial handshake: concatenate X25519 DHs with ML-KEM-768 shared secret, HKDF into root key; bind transcript hash | S7, S3 | worker | — |
+| T6 | Double Ratchet core: `KDF_RK`, `KDF_CK`, separate TX/RX chains, bounded skipped-message-key cache, header `{dh_pub, pn, n}` + KEM ciphertext on ratchet steps | S1, S7 | worker | — |
+| T7 | Wire format v3 encode/decode with fuzz-safe parsing; every length checked before slicing; no attacker-reachable panic | S1, S7 | worker | — |
+| T8 | Published test vectors in JSON + conformance tests that a second implementation can run | S4, S6 | inline | — |
+| T9 | `cargo-fuzz` targets for every parser entry point (`Packet`, snapshot, v3 header, prekey bundle) | S4 | inline | — |
+| T10 | FFI + bindings update (C, C#, Java, TypeScript) for the new API, keeping `catch_unwind` discipline | S1 | worker | — |
+| T11 | README/SECURITY honesty pass: remove claims the code does not meet; add migration guide 0.2.x -> 0.3.0 | S6, S5 | inline | — |
+| T12 | Independent verification of the whole feature; split into reviewable work-unit commits, high-risk units alone | S2, S4 | verifier | — |
+
+---
+
+## Log
+
+**L1** — original request, verbatim:
+> "quiero que revises este proyecto, la base de este proyecto y la idea es que sea un cifrado extremo a extremo de rapida integracion que funcione como trinquete, pero con lo ultimoque salio que RSA-2048 fue vulnerado, hay forma de mejorar este proyecto??? o esta bien encaminado?"
+
+**L2** — verbatim:
+> "puedes mejroarlo para que funcione correctamente y cumpla con lo que debe de cumplir? podemos usar la preparacion post cuantica?? pero que sea eficiente y agil?? y que mas me recominedas hacer, puedes realziar pruebas y todo lo que necesites. quiero que el proyecto sea para la comunidad pero que ayude a la seguridad de comunicaciones seria genialq eu pudiera os llegar a ser un estandar para cifrado, habria forma??"
+
+**L3** — scope decision, user selected option C: full PQ Double Ratchet redesign.
+
+**E1** — evidence, RSA premise: RSA-2048 is **not** broken. Public record is RSA-896 factored classically (Sept 2026). Gidney (arXiv 2505.15917, May 2025) is a *resource estimate* (<1M noisy qubits, <1 week), not a demonstration. The Nov/Dec 2026 "AI lab" claim published no factors and the associated papers concern lattice/PQC standards, a different problem. This crate performs **zero** public-key operations today, so no RSA claim applies to it. Recorded as a corrected premise, not as a requirement.
+
+**E2** — audit findings (explorer `mxds4mds-1-719q`), confirmed by parent read of `replay.rs:93-100,141-146` and `persistence.rs:51,145-165`:
+- C-1 `ReplayWindowChannel` derives the nonce deterministically from a static-keyed mask with `tx_seq` starting at 0 (`replay.rs:93-100`), key never rotates (`:75`) -> guaranteed GCM nonce reuse across instances/restarts. `open` trusts the peer-supplied nonce (`:141-146`).
+- C-2 `export_state` bumps `epoch` on export (`persistence.rs:51`) while `decode_state` restores `epoch`/`tx_seq`/`rx_seq` verbatim (`:145-165`) -> snapshot rollback replays traffic.
+- C-3 dual-slot generations are outside the AEAD; AAD covers only magic+generation (`persistence.rs:330-333`) -> forced rollback.
+- Ordered mode: strict `rx_seq` equality (`ordered.rs:230`) means one lost packet kills the channel permanently.
+- Chrono: no TX/RX direction separation (`chrono.rs:234,298,356`) -> self-reflection authenticates; `open_persisted_record` bypasses the replay window (`:337-390`).
+- Confirmed good: no `unsafe` (`lib.rs:1`), keys redacted in `Debug`, no attacker-reachable panic, decrypt failure does not advance `rx_seq` (`ordered.rs:294-296`).
+
+**E3** — dependency probe: `x25519-dalek 3.0.0`, `ed25519-dalek 3.0.0`, `ml-kem 0.3.4` (FIPS 203), `subtle 2.6.1` all available and compile together with the existing `aes-gcm 0.10` stack. ML-KEM-768 = NIST security category 3.
+
+**E4** — risk accepted by the human: the `ml-kem` crate states "The implementation contained in this crate has never been independently audited! USE AT YOUR OWN RISK!". Mitigation recorded in T3 (non-guarantees section) and T11 (README disclosure); an external audit remains a precondition before any "production ready" claim.
+
+**D1** — decision: AES-256-GCM stays the per-message AEAD (post-quantum acceptable at 128-bit Grover security; hardware-accelerated). PQ cost is paid only on ratchet steps, never per message, satisfying S3.
+
+**E5** — the crate's test suite lived in `test/` (singular); Cargo auto-discovers `tests/`, so `cargo test` had been reporting **0 tests**. Moved with `git mv` to `tests/`. On first real run the suite did not compile (`Packet` had gained `node_id`/`epoch`/`timestamp_ms`) and two tests asserted superseded formats (`VersionNoSoportada(3)` when v3 now exists; snapshot version byte 1 when v2 is emitted). Both corrected to the real invariant. 59 tests pass.
+
+**E6** — `cargo clippy --all-targets` fails with 31 `not_unsafe_ptr_arg_deref` errors, all in `src/ffi.rs` (untouched by T1). Pre-existing; routed to T10, where 30 public FFI entry points dereference raw pointers from safe `pub fn` signatures.
+
+**T1 evidence** — `tests/pr6_security_fixes.rs`. Against the previous commit, `replay_window_nonce_differs_across_instances_with_same_seed`, `snapshot_export_does_not_desynchronize_the_peer`, `dual_slot_ignores_tampered_header_generation` and `chrono_rejects_a_packet_reflected_to_its_own_sender` all FAIL; `snapshot_import_monotonic_blocks_replay_of_an_old_snapshot` does not compile because the API did not exist. All pass now; three guard tests confirm normal delivery still works.
