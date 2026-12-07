@@ -21,7 +21,14 @@ existing `ordered`, `envelope`, `replay` or `chrono` modes.
 | Signature | Ed25519 | RFC 8032 |
 | Entropy | `getrandom` | single OS source, no `rand_core` coupling |
 
-Every secret is zeroized on drop. The crate is `#![deny(unsafe_code)]` outside the FFI boundary.
+Secrets this crate owns are zeroized on drop. That guarantee stops at the dependency boundary:
+the audited `hmac` and `hkdf` crates implement no `ZeroizeOnDrop`, and `sha2` exposes no `zeroize`
+feature, so their internal pad and digest state is released unwiped. Accepting that transient
+exposure in exchange for an audited construction is deliberate — a hand-written HMAC that wipes
+its pads is a worse trade than an audited one that does not, because the defect it can hide is a
+wrong result rather than a lingering byte.
+
+The crate is `#![deny(unsafe_code)]` outside the FFI boundary.
 
 ML-KEM appears exactly once, in the initial handshake (§5.1). The Double Ratchet of §6 is
 X25519 plus symmetric chains and contains no KEM; §9 states what that does and does not buy.
@@ -423,6 +430,13 @@ can add at most `2 × 1000 = 2000` entries, exactly the size of the cache.
 An evicted key is gone: its message can no longer be opened, even though its ciphertext is
 intact. A message whose key was already used is rejected as a replay. This is what removes the
 `ordered` mode's "one lost packet kills the channel" behaviour.
+
+The two bounds fail differently, and the difference is protocol-visible. Crossing `MAX_SKIP` is a
+typed error that changes no state, so the receiver can retry or report it. Reaching the 2000-entry
+total instead discards the oldest key silently, and the message it belonged to becomes permanently
+unopenable even though nothing errored at that moment. An implementation that must not lose
+messages should keep the cache well below the total bound and resynchronise explicitly rather
+than rely on eviction.
 
 ---
 
