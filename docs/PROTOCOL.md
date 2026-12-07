@@ -149,6 +149,26 @@ any other low-entropy secret derives an identity that is only as strong as that 
 no key stretching at all. Applications needing an identity from a human secret MUST derive
 the 128 bytes with a memory-hard password KDF first, and are responsible for that choice.
 
+### 3.4 What `spk_sig` covers, and the one thing it cannot
+
+`spk_sig` binds `spk_id`, `spk_dh` and `spk_kem` to `ik_sig`. It deliberately does **not** cover
+`ik_dh`, `ik_kem` or `ik_sig` themselves: a key signing for itself establishes nothing.
+
+The consequence must be stated plainly, because it is the most commonly misunderstood property
+in this family of protocols:
+
+> **A successfully parsed `PreKeyBundle` is not an authenticated bundle.**
+
+An attacker who controls whatever channel delivers bundles can replace the entire identity —
+`ik_dh`, `ik_kem` and `ik_sig` — and the fabricated bundle will parse and pass its own signature
+check without complaint. Nothing inside the bundle can detect this, because there is no trusted
+point inside it from which to detect it.
+
+The §3 fingerprint is the only countermeasure, and it works only when a human or an application
+actually compares it out of band. Code MUST NOT read "the bundle verified" as "the bundle is
+authentic". The correct reading is: "the signed prekey belongs to whoever controls `ik_sig`, and
+`ik_sig` is whoever the fingerprint says it is."
+
 ---
 
 ## 4. Wire format v4

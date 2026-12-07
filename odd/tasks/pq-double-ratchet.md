@@ -99,3 +99,15 @@ Target: `0.3.0`. Wire format: `v3` (v1/v2 remain readable inbound).
 **E9** — known limitation, pre-existing and NOT fixed here: restoring a snapshot, re-exporting it, and restoring again leaves the node at `epoch=2` while a fresh peer accepts `{0, 1}`, deadlocking both directions. The verifier reproduced this in the baseline tree too, so T1 did not introduce it. The legacy ordered mode is replaced by the v4 ratchet, whose `state_epoch` rule (`docs/PROTOCOL.md` §7) makes rollback a protocol violation rather than caller discipline. Recorded for 0.2.x users and routed to T11 (migration guide).
 
 **E10** — `examples/demo.rs:92` uses `.flatten()` on the persisted-record read, which converts the failure into a silent skip. Routed to T11.
+
+**E11** — independent verification of T4 (`9a89cd1`, task `mxdtl4jq-4-rhq6`): 5 PASS (signature binding, single-use OPK, fingerprint, feature gating, panics/unsafe), 3 PARTIAL, 1 blocker. Fixed in `e0309fd`.
+
+- **Blocker:** `from_bytes` canonical-checked `ik_kem` but not `spk_kem`, which §3.2 requires for both. A bundle signed with `spk_kem = [0xFF; 1184]` parsed `Ok`, and T5 would have encapsulated against it. The spec was right and the code was wrong.
+- **Design flaw:** every `PreKeyBundle` field was `pub` and `from_parts` was public, so an unverified bundle was constructible by struct literal. Fields are now private with accessors; `SignedPreKey::from_parts` is crate-private and the only from-bytes path verifies.
+- Secret hygiene: `secret_seed` did not zeroize the `dh` copy; `from_secret_bytes` bypassed zeroization through `?` on error paths.
+- The disclosed upstream `expect` in `secret_seed()` was confirmed **truly unreachable** by reading the `ml-kem` source, not by trusting the comment.
+- Codec robustness measured independently: 7673 byte mutations, 0 panics, 2970 accepted and all re-encode injectively; 858 truncations rejected.
+
+**E12** — security property added as `docs/PROTOCOL.md` §3.4: `spk_sig` covers `spk_id ‖ spk_dh ‖ spk_kem` and deliberately not `ik_dh`/`ik_kem`/`ik_sig`, so **a parsed bundle is not an authenticated bundle**. An attacker controlling the bundle channel replaces the whole identity and the result verifies against its own signature. Only the out-of-band fingerprint counters it. This is the single most commonly misunderstood property in this protocol family and it is now normative text rather than an implication.
+
+**E13** — known asymmetry, deliberate, routed to T5: `PreKeyBundle::new` does not canonical-check `spk_kem` on the producer side, so an owner can sign a bundle that its own parser then rejects. The parser is the trust boundary and keeping `new` permissive preserves the test that proves canonical checks run before signature verification. T5 should not accept a self-produced bundle without a canonical check of its own.
