@@ -4,8 +4,10 @@
 //! §3 (identity and prekeys), §4 (wire format v4) and §5 (the PQXDH initial handshake).
 //! This module implements §3 — long-term identities, the published fingerprint,
 //! Ed25519-signed prekeys and a single-use one-time-prekey store — and §5, the initial
-//! handshake that turns a prekey bundle into a session root key, in [`handshake`]. The
-//! Double Ratchet itself (§6) and the v4 packet codec (§4) are **not** here.
+//! handshake that turns a prekey bundle into a session root key, in [`handshake`]. The Double
+//! Ratchet of §6, the [`SessionState`] of §7 and the fixed 42-byte v4 header of §4 live in
+//! [`ratchet`]. The packet codec of §4 — the ciphertext framing, the AEAD associated data and
+//! the total packet parser — is **not** here yet.
 //!
 //! Post-quantum protection covers session establishment only: §5.1 mixes an ML-KEM-768
 //! encapsulation into the initial shared secret, while §6's ratchet is X25519-only (§9 says
@@ -26,6 +28,7 @@ mod error;
 pub mod handshake;
 pub mod identity;
 pub mod prekey;
+pub mod ratchet;
 
 pub use error::Error;
 pub use handshake::{
@@ -37,6 +40,10 @@ pub use identity::{IDENTITY_SEED_BYTES, Identity, IdentityPublic, IdentitySeed, 
 pub use prekey::{
     OneTimePreKeyStore, PRE_KEY_BUNDLE_BYTES, PRE_KEY_BUNDLE_WITH_OPK_BYTES, PreKeyBundle,
     SIGNED_PREKEY_SIGNING_INPUT_BYTES, SignedPreKey,
+};
+pub use ratchet::{
+    HEADER_BYTES, HEADER_FLAG_USER_AAD, Header, MAX_SKIP, MAX_SKIPPED_KEYS, MESSAGE_KEY_BYTES,
+    MESSAGE_NONCE_BYTES, MessageKeys, PendingReceive, RatchetError, SessionState, WIRE_VERSION_V4,
 };
 
 /// X25519 key size (RFC 7748): identical for the secret and the public key.
@@ -65,7 +72,8 @@ pub const FINGERPRINT_BYTES: usize = 32;
 ///
 /// Two labels are never reused for different purposes. The handshake and ratchet labels are
 /// declared here so that the whole label table of the protocol lives in one place; this
-/// module only produces [`labels::FINGERPRINT`].
+/// module only produces [`labels::FINGERPRINT`], and [`ratchet`] reads
+/// [`labels::RATCHET_ROOT`] and [`labels::RATCHET_MSGKEY`].
 pub mod labels {
     /// 32-byte initial shared secret, §5.1.
     pub const HANDSHAKE_SK: &[u8] = b"CN4:handshake:sk";
