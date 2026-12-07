@@ -62,12 +62,7 @@ impl Responder {
     }
 
     fn bundle(&self) -> PreKeyBundle {
-        let spk = SignedPreKey::sign(
-            &self.identity,
-            self.spk_id,
-            self.spk_secret.public_bytes(),
-            *self.identity.kem_encapsulation_key(),
-        );
+        let spk = SignedPreKey::sign(&self.identity, self.spk_id, self.spk_secret.public_bytes());
         let opk = self
             .opk
             .as_ref()
@@ -471,12 +466,7 @@ fn a_low_order_one_time_prekey_is_rejected() {
     // §5.1; the handshake must abort instead of mixing zero bytes into SK.
     let identity = Identity::from_seed(&[5u8; IDENTITY_SEED_BYTES]);
     let spk_secret = X25519SecretKey::from([0x20u8; X25519_KEY_BYTES]);
-    let spk = SignedPreKey::sign(
-        &identity,
-        SPK_ID,
-        spk_secret.public_bytes(),
-        *identity.kem_encapsulation_key(),
-    );
+    let spk = SignedPreKey::sign(&identity, SPK_ID, spk_secret.public_bytes());
     let bundle = PreKeyBundle::new(&identity, &spk, Some(([0u8; X25519_KEY_BYTES], OPK_ID)))
         .expect("bundle");
     assert_eq!(

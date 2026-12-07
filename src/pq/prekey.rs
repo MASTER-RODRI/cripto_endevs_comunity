@@ -2,8 +2,8 @@
 //! (`docs/PROTOCOL.md` §3).
 //!
 //! A [`PreKeyBundle`] is what a party publishes so a stranger can start a session. It carries
-//! the identity components, a signed prekey (X25519 + ML-KEM-768, both signed by the identity
-//! Ed25519 key) and at most one one-time prekey.
+//! the identity components, a signed prekey (an X25519 key signed by the identity Ed25519
+//! key) and at most one one-time prekey.
 //!
 //! Three rules of §3 are enforced here:
 //!
@@ -26,16 +26,14 @@ use super::{
     ML_KEM_768_ENCAPSULATION_KEY_BYTES, X25519_KEY_BYTES, copy_bytes,
 };
 
-/// Bytes covered by the Ed25519 signature of a signed prekey: `spk_id ‖ spk_dh ‖ spk_kem`.
-pub const SIGNED_PREKEY_SIGNING_INPUT_BYTES: usize =
-    4 + X25519_KEY_BYTES + ML_KEM_768_ENCAPSULATION_KEY_BYTES;
+/// Bytes covered by the Ed25519 signature of a signed prekey: `spk_id ‖ spk_dh`.
+pub const SIGNED_PREKEY_SIGNING_INPUT_BYTES: usize = 4 + X25519_KEY_BYTES;
 
 /// Serialized size of a [`PreKeyBundle`] without a one-time prekey.
 pub const PRE_KEY_BUNDLE_BYTES: usize = X25519_KEY_BYTES            // ik_dh
     + ML_KEM_768_ENCAPSULATION_KEY_BYTES                           // ik_kem
     + ED25519_KEY_BYTES                                            // ik_sig
     + X25519_KEY_BYTES                                             // spk_dh
-    + ML_KEM_768_ENCAPSULATION_KEY_BYTES                           // spk_kem
     + 4                                                            // spk_id
     + ED25519_SIGNATURE_BYTES                                      // spk_sig
     + 1; // opk presence flag
@@ -47,44 +45,36 @@ const OPK_TAIL_BYTES: usize = X25519_KEY_BYTES + 4;
 /// Serialized size of a [`PreKeyBundle`] carrying a one-time prekey.
 pub const PRE_KEY_BUNDLE_WITH_OPK_BYTES: usize = PRE_KEY_BUNDLE_BYTES + OPK_TAIL_BYTES;
 
-/// The fixed-length input of a signed-prekey signature: `spk_id ‖ spk_dh ‖ spk_kem`.
+/// The fixed-length input of a signed-prekey signature: `spk_id ‖ spk_dh`.
 fn signing_input(
     spk_id: u32,
     spk_dh: &[u8; X25519_KEY_BYTES],
-    spk_kem: &[u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
 ) -> [u8; SIGNED_PREKEY_SIGNING_INPUT_BYTES] {
     let mut input = [0u8; SIGNED_PREKEY_SIGNING_INPUT_BYTES];
     input[..4].copy_from_slice(&spk_id.to_be_bytes());
-    input[4..4 + X25519_KEY_BYTES].copy_from_slice(spk_dh);
-    input[4 + X25519_KEY_BYTES..].copy_from_slice(spk_kem);
+    input[4..].copy_from_slice(spk_dh);
     input
 }
 
-/// A prekey published under the identity signature: X25519 + ML-KEM-768, signed by Ed25519.
+/// A prekey published under the identity signature: an X25519 key signed by Ed25519.
 ///
-/// The signature covers `spk_id ‖ spk_dh ‖ spk_kem` with `spk_id` big-endian, binding the
-/// prekey to its identifier so a server cannot swap the id.
+/// The signature covers `spk_id ‖ spk_dh` with `spk_id` big-endian, binding the prekey to its
+/// identifier so a server cannot swap the id. It covers no KEM material: §6.1's ratchet is
+/// X25519 only, so a signed prekey KEM key would be signed but never used (§3.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedPreKey {
     id: u32,
     dh: [u8; X25519_KEY_BYTES],
-    kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
     signature: [u8; ED25519_SIGNATURE_BYTES],
 }
 
 impl SignedPreKey {
     /// Signs a prekey with the identity signing key.
-    pub fn sign(
-        identity: &Identity,
-        spk_id: u32,
-        spk_dh: [u8; X25519_KEY_BYTES],
-        spk_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
-    ) -> Self {
-        let signature = identity.sign(&signing_input(spk_id, &spk_dh, &spk_kem));
+    pub fn sign(identity: &Identity, spk_id: u32, spk_dh: [u8; X25519_KEY_BYTES]) -> Self {
+        let signature = identity.sign(&signing_input(spk_id, &spk_dh));
         Self {
             id: spk_id,
             dh: spk_dh,
-            kem: spk_kem,
             signature,
         }
     }
@@ -97,10 +87,9 @@ impl SignedPreKey {
         identity_signing_key: &[u8; ED25519_KEY_BYTES],
         spk_id: u32,
         spk_dh: [u8; X25519_KEY_BYTES],
-        spk_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
         signature: [u8; ED25519_SIGNATURE_BYTES],
     ) -> Result<Self, Error> {
-        let spk = Self::from_parts(spk_id, spk_dh, spk_kem, signature);
+        let spk = Self::from_parts(spk_id, spk_dh, signature);
         spk.verify(identity_signing_key)?;
         Ok(spk)
     }
@@ -113,13 +102,11 @@ impl SignedPreKey {
     pub(crate) fn from_parts(
         spk_id: u32,
         spk_dh: [u8; X25519_KEY_BYTES],
-        spk_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
         signature: [u8; ED25519_SIGNATURE_BYTES],
     ) -> Self {
         Self {
             id: spk_id,
             dh: spk_dh,
-            kem: spk_kem,
             signature,
         }
     }
@@ -128,7 +115,7 @@ impl SignedPreKey {
     pub fn verify(&self, identity_signing_key: &[u8; ED25519_KEY_BYTES]) -> Result<(), Error> {
         verify_ed25519(
             identity_signing_key,
-            &signing_input(self.id, &self.dh, &self.kem),
+            &signing_input(self.id, &self.dh),
             &self.signature,
         )
     }
@@ -143,12 +130,7 @@ impl SignedPreKey {
         &self.dh
     }
 
-    /// Prekey ML-KEM-768 encapsulation key.
-    pub fn kem(&self) -> &[u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES] {
-        &self.kem
-    }
-
-    /// Ed25519 signature over `spk_id ‖ spk_dh ‖ spk_kem`.
+    /// Ed25519 signature over `spk_id ‖ spk_dh`.
     pub fn signature(&self) -> &[u8; ED25519_SIGNATURE_BYTES] {
         &self.signature
     }
@@ -170,11 +152,9 @@ pub struct PreKeyBundle {
     ik_sig: [u8; ED25519_KEY_BYTES],
     // Signed-prekey X25519 public key.
     spk_dh: [u8; X25519_KEY_BYTES],
-    // Signed-prekey ML-KEM-768 encapsulation key.
-    spk_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
     // Signed-prekey identifier, covered by `spk_sig`.
     spk_id: u32,
-    // Ed25519 signature over `spk_id ‖ spk_dh ‖ spk_kem`.
+    // Ed25519 signature over `spk_id ‖ spk_dh`.
     spk_sig: [u8; ED25519_SIGNATURE_BYTES],
     // One-time prekey, `(public key, id)`, consumed at most once.
     opk: Option<([u8; X25519_KEY_BYTES], u32)>,
@@ -197,7 +177,6 @@ impl PreKeyBundle {
             ik_kem: identity.kem_encapsulation_key().to_owned(),
             ik_sig: signing_public,
             spk_dh: *spk.dh(),
-            spk_kem: *spk.kem(),
             spk_id: spk.id(),
             spk_sig: *spk.signature(),
             opk,
@@ -225,17 +204,12 @@ impl PreKeyBundle {
         &self.spk_dh
     }
 
-    /// Signed-prekey ML-KEM-768 encapsulation key, as canonical bytes.
-    pub fn spk_kem(&self) -> &[u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES] {
-        &self.spk_kem
-    }
-
     /// Signed-prekey identifier, covered by [`PreKeyBundle::spk_sig`].
     pub fn spk_id(&self) -> u32 {
         self.spk_id
     }
 
-    /// Ed25519 signature over `spk_id ‖ spk_dh ‖ spk_kem`, with `spk_id` big-endian.
+    /// Ed25519 signature over `spk_id ‖ spk_dh`, with `spk_id` big-endian.
     pub fn spk_sig(&self) -> &[u8; ED25519_SIGNATURE_BYTES] {
         &self.spk_sig
     }
@@ -251,7 +225,7 @@ impl PreKeyBundle {
     /// [`PreKeyBundle::from_bytes`], both of which check `spk_sig`, so the returned
     /// [`SignedPreKey`] is verified against this bundle's `ik_sig`.
     pub fn spk(&self) -> SignedPreKey {
-        SignedPreKey::from_parts(self.spk_id, self.spk_dh, self.spk_kem, self.spk_sig)
+        SignedPreKey::from_parts(self.spk_id, self.spk_dh, self.spk_sig)
     }
 
     /// Verifies `spk_sig` against the bundle's own identity signing key (§3).
@@ -276,15 +250,14 @@ impl PreKeyBundle {
 
     /// Serializes the bundle.
     ///
-    /// Layout, in §3 order: `ik_dh ‖ ik_kem ‖ ik_sig ‖ spk_dh ‖ spk_kem ‖ spk_id (u32 BE) ‖
-    /// spk_sig ‖ opk_flag`, and, only when the flag is `1`, `opk_dh ‖ opk_id (u32 BE)`.
+    /// Layout, in §3 order: `ik_dh ‖ ik_kem ‖ ik_sig ‖ spk_dh ‖ spk_id (u32 BE) ‖ spk_sig ‖
+    /// opk_flag`, and, only when the flag is `1`, `opk_dh ‖ opk_id (u32 BE)`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PRE_KEY_BUNDLE_WITH_OPK_BYTES);
         out.extend_from_slice(&self.ik_dh);
         out.extend_from_slice(&self.ik_kem);
         out.extend_from_slice(&self.ik_sig);
         out.extend_from_slice(&self.spk_dh);
-        out.extend_from_slice(&self.spk_kem);
         out.extend_from_slice(&self.spk_id.to_be_bytes());
         out.extend_from_slice(&self.spk_sig);
         match self.opk {
@@ -302,9 +275,9 @@ impl PreKeyBundle {
     ///
     /// Rejects, with a typed error: any length other than [`PRE_KEY_BUNDLE_BYTES`] or
     /// [`PRE_KEY_BUNDLE_WITH_OPK_BYTES`], a one-time-prekey flag other than `0`/`1`, an
-    /// `ik_kem` or `spk_kem` that is not a canonical ML-KEM-768 encapsulation key, and an
-    /// `spk_sig` that does not verify. One-time-prekey *reuse* cannot be decided from bytes
-    /// alone; that is [`OneTimePreKeyStore::take`]'s job.
+    /// `ik_kem` that is not a canonical ML-KEM-768 encapsulation key, and an `spk_sig` that
+    /// does not verify. One-time-prekey *reuse* cannot be decided from bytes alone; that is
+    /// [`OneTimePreKeyStore::take`]'s job.
     ///
     /// The checks run in that order (length, flag, canonical key decodes, signature), so a
     /// bundle with a malformed key is reported as such even when its signature is valid.
@@ -319,7 +292,6 @@ impl PreKeyBundle {
         let ik_kem = reader.array::<ML_KEM_768_ENCAPSULATION_KEY_BYTES>("ik_kem")?;
         let ik_sig = reader.array::<ED25519_KEY_BYTES>("ik_sig")?;
         let spk_dh = reader.array::<X25519_KEY_BYTES>("spk_dh")?;
-        let spk_kem = reader.array::<ML_KEM_768_ENCAPSULATION_KEY_BYTES>("spk_kem")?;
         let spk_id = u32::from_be_bytes(reader.array::<4>("spk_id")?);
         let spk_sig = reader.array::<ED25519_SIGNATURE_BYTES>("spk_sig")?;
         let opk = match reader.byte("opk flag")? {
@@ -340,14 +312,12 @@ impl PreKeyBundle {
         }
 
         validate_encapsulation_key(&ik_kem)?;
-        validate_encapsulation_key(&spk_kem)?;
 
         let bundle = Self {
             ik_dh,
             ik_kem,
             ik_sig,
             spk_dh,
-            spk_kem,
             spk_id,
             spk_sig,
             opk,

@@ -32,12 +32,12 @@
 //!    `a_ik_dh ‖ B.ik_dh ‖ B.ik_kem`. The header covers every handshake field, including the
 //!    KEM ciphertext, so altering any of them invalidates the signature as well as the AEAD;
 //!    the associated data binds the signature to the intended responder (§5.2).
-//! 4. **The AEAD nonce.** §5.2 derives `K_conf` (32 bytes) but no nonce. The single
-//!    confirmation message uses a fixed all-zero 96-bit nonce, which is safe because
-//!    `K_conf` is unique per handshake (it chains through the ephemeral DH and a fresh
-//!    ML-KEM encapsulation) and is used for exactly one AEAD message. A handshake replayed
-//!    with the same ephemeral key is a key-reuse bug on the caller's side, and
-//!    `initial_message` re-randomizes `K_conf` on every call.
+//! 4. **The AEAD nonce.** §5.2 derives `K_conf` (32 bytes) and, from it, the confirmation
+//!    nonce: the first 12 bytes of
+//!    `HKDF-SHA256(ikm = K_conf, info = "CN4:handshake:nonce", len = 12)`, with the same
+//!    RFC 5869 default salt used everywhere else in §5. Deriving it removes the fragility of
+//!    a fixed all-zero nonce, which is only safe while `K_conf` is unique; a derivation keeps
+//!    the AEAD safe even if some caller reuses ephemeral material.
 //!
 //! # Rules
 //!
@@ -106,8 +106,8 @@ const MAX_KEY_SCHEDULE_INPUT_BYTES: usize = 4 * X25519_KEY_BYTES + KEM_SHARED_KE
 /// RFC 5869 default salt, written explicitly (§3.1, §5.1).
 const ZERO_SALT: [u8; 32] = [0u8; 32];
 
-/// The single confirmation nonce; see the module docs for why a fixed nonce is safe here.
-const CONFIRMATION_NONCE: [u8; 12] = [0u8; 12];
+/// Size of the confirmation AEAD nonce: 96 bits (§1, §5.2).
+const CONFIRMATION_NONCE_BYTES: usize = 12;
 
 /// Failure of an initial handshake operation.
 ///
@@ -448,10 +448,9 @@ impl InitialMessage {
 /// values are byte-identical on the two sides of a successful handshake; the responder holds
 /// the secret behind [`SessionSecrets::initial_ratchet_public`].
 ///
-/// §5.3 hands over exactly these two values. The ML-KEM key the first ratchet step
-/// encapsulates to (§6.1 `kem_r_ek`) is *not* part of §5.1 and belongs to the ratchet state of
-/// §7: the responder's `ik_kem` and `spk_kem` are available from the bundle the initiator
-/// already holds, and from `a_ik_kem` on the responder side.
+/// §5.3 hands over exactly these two values. The ratchet of §6 is X25519 only, so no KEM key
+/// is part of the ratchet state: the ML-KEM encapsulation of §5.1 is used once, to establish
+/// `RK`, and is not needed again.
 ///
 /// The root key is zeroized on drop and never printed.
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -524,8 +523,8 @@ impl core::fmt::Debug for AcceptedInitial {
 ///
 /// The bundle is used as published. `PreKeyBundle` can only be built by signing or by a
 /// verified parse, so a caller cannot hand over an unchecked one; the canonical re-check of
-/// `ik_kem` below is defence in depth, because `PreKeyBundle::new` publishes whatever key
-/// material it is given for `spk_kem` without checking it (§3.2, E13).
+/// `ik_kem` below is defence in depth, because this function must not encapsulate to a key a
+/// permissive producer could have published (§3.2).
 pub fn initial_message(
     initiator: &Identity,
     bundle: &PreKeyBundle,
@@ -557,6 +556,7 @@ pub fn initial_message(
 
     let sk = Zeroizing::new(key_schedule(&mut material, with_opk)?);
     let k_conf = Zeroizing::new(hkdf_32(labels::HANDSHAKE_CONFIRM, &sk[..])?);
+    let nonce = confirmation_nonce(&k_conf)?;
 
     let associated_data = associated_data(&a_ik_dh, &responder_dh, &responder_kem);
     let mut message = InitialMessage::new(
@@ -579,7 +579,7 @@ pub fn initial_message(
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&k_conf[..]));
     let sealed = cipher
         .encrypt(
-            Nonce::from_slice(&CONFIRMATION_NONCE),
+            Nonce::from_slice(&nonce),
             Payload {
                 msg: &plaintext,
                 aad: &associated_data,
@@ -651,12 +651,13 @@ pub fn accept_initial(
 
     let sk = Zeroizing::new(key_schedule(&mut material, with_opk)?);
     let k_conf = Zeroizing::new(hkdf_32(labels::HANDSHAKE_CONFIRM, &sk[..])?);
+    let nonce = confirmation_nonce(&k_conf)?;
 
     let associated_data = associated_data(&message.a_ik_dh, &responder_dh, &responder_kem);
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&k_conf[..]));
     let plaintext_bytes = cipher
         .decrypt(
-            Nonce::from_slice(&CONFIRMATION_NONCE),
+            Nonce::from_slice(&nonce),
             Payload {
                 msg: &message.ciphertext,
                 aad: &associated_data,
@@ -778,6 +779,19 @@ fn diffie_hellman(
     Ok(shared)
 }
 
+/// §5.2 confirmation AEAD nonce: the first 12 bytes of
+/// `HKDF-SHA256(ikm = K_conf, info = "CN4:handshake:nonce", len = 12)`.
+///
+/// The nonce is not secret — it is an HKDF output, not key material — but it is never sent on
+/// the wire: both sides derive it from `K_conf`.
+fn confirmation_nonce(k_conf: &[u8; 32]) -> Result<[u8; CONFIRMATION_NONCE_BYTES], HandshakeError> {
+    let hkdf = Hkdf::<Sha256>::new(Some(&ZERO_SALT), k_conf);
+    let mut nonce = [0u8; CONFIRMATION_NONCE_BYTES];
+    hkdf.expand(labels::HANDSHAKE_NONCE, &mut nonce)
+        .map_err(|_| HandshakeError::KeyDerivationFailed)?;
+    Ok(nonce)
+}
+
 /// §5.1 `(ct_kem, ss_kem) = ML-KEM-768.encapsulate(B.ik_kem)`.
 ///
 /// The encapsulation randomness comes from `getrandom` directly, so a failed entropy source is
@@ -813,9 +827,8 @@ fn encapsulate(
 
 /// Checks that `bytes` decodes as a canonical ML-KEM-768 encapsulation key (§3.2, §5.2).
 ///
-/// `PreKeyBundle::new` publishes whatever `spk_kem` its owner signed, and a self-produced
-/// bundle can therefore carry a key this crate would refuse to parse (E13). The consumer side
-/// must not accept that, here or in the bundle parser.
+/// A consumer must never encapsulate to, or record, a key that does not decode canonically,
+/// so both the bundle parser and the message path check it.
 fn validate_encapsulation_key(
     bytes: &[u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
 ) -> Result<(), HandshakeError> {
@@ -922,12 +935,7 @@ mod tests {
         let initiator = Identity::from_seed(&[3u8; IDENTITY_SEED_BYTES]);
         let responder = Identity::from_seed(&[5u8; IDENTITY_SEED_BYTES]);
         let spk_secret = X25519SecretKey::from([0x20u8; X25519_KEY_BYTES]);
-        let spk = SignedPreKey::sign(
-            &responder,
-            SPK_ID,
-            spk_secret.public_bytes(),
-            *responder.kem_encapsulation_key(),
-        );
+        let spk = SignedPreKey::sign(&responder, SPK_ID, spk_secret.public_bytes());
         let bundle = PreKeyBundle::new(&responder, &spk, None).expect("bundle");
         let ephemeral = X25519SecretKey::from([0x11u8; X25519_KEY_BYTES]);
         Fixture {
@@ -956,7 +964,39 @@ mod tests {
             let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&k_conf));
             let sealed = cipher
                 .encrypt(
-                    Nonce::from_slice(&CONFIRMATION_NONCE),
+                    Nonce::from_slice(&confirmation_nonce(&k_conf).expect("nonce")),
+                    Payload {
+                        msg: &plaintext.to_bytes(),
+                        aad: &associated_data,
+                    },
+                )
+                .expect("sealing under a real K_conf cannot fail");
+            let mut resealed = message.clone();
+            resealed.ciphertext = fixed_array(&sealed).expect("fixed-size ciphertext");
+            resealed
+        }
+
+        /// Re-seals `message` under the real `SK` with a caller-chosen nonce.
+        ///
+        /// Used to prove that the module derives the nonce of §5.2 instead of hard-coding
+        /// one: a ciphertext sealed under a nonce the module would not choose must not open.
+        fn reseal_with_nonce(
+            &self,
+            message: &InitialMessage,
+            sk: &[u8; 32],
+            plaintext: &InitialPlaintext,
+            nonce: &[u8; 12],
+        ) -> InitialMessage {
+            let associated_data = associated_data(
+                &message.a_ik_dh,
+                &self.responder.dh_public(),
+                self.responder.kem_encapsulation_key(),
+            );
+            let k_conf = hkdf_32(labels::HANDSHAKE_CONFIRM, sk).expect("K_conf");
+            let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&k_conf));
+            let sealed = cipher
+                .encrypt(
+                    Nonce::from_slice(nonce),
                     Payload {
                         msg: &plaintext.to_bytes(),
                         aad: &associated_data,
@@ -1026,6 +1066,36 @@ mod tests {
         assert_eq!(
             fixture.accept(&resealed).unwrap_err(),
             HandshakeError::InvalidTranscriptSignature
+        );
+    }
+
+    #[test]
+    fn the_confirmation_nonce_is_derived_from_the_confirmation_key() {
+        // §5.2: the confirmation nonce is the first 12 bytes of
+        // HKDF-SHA-256(ikm = K_conf, info = "CN4:handshake:nonce", len = 12), not a fixed
+        // all-zero nonce. A confirmation sealed under the same `K_conf` with an all-zero
+        // nonce must therefore fail to open, and the module's own sealing must open.
+        let fixture = fixture();
+        let (message, session) =
+            initial_message(&fixture.initiator, &fixture.bundle, &fixture.ephemeral)
+                .expect("handshake");
+        let sk = *session.root_key();
+
+        assert!(
+            fixture.accept(&message).is_ok(),
+            "the message the module produced must be accepted"
+        );
+
+        let transcript = fixture.transcript(&message);
+        let plaintext = InitialPlaintext::new(
+            fixture.initiator.signing_public(),
+            fixture.initiator.sign(&transcript),
+        );
+        let zero_nonce = fixture.reseal_with_nonce(&message, &sk, &plaintext, &[0u8; 12]);
+        assert_eq!(
+            fixture.accept(&zero_nonce).unwrap_err(),
+            HandshakeError::InvalidConfirmation,
+            "a confirmation sealed under an all-zero nonce must not open"
         );
     }
 

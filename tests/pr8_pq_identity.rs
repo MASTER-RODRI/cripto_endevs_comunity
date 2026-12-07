@@ -16,8 +16,6 @@ use cripto_endevs_comunity::pq::{
 /// `spk_dh` starts right after `ik_dh ‖ ik_kem ‖ ik_sig` in the bundle encoding.
 const SPK_DH_OFFSET: usize =
     X25519_KEY_BYTES + ML_KEM_768_ENCAPSULATION_KEY_BYTES + ED25519_KEY_BYTES;
-/// `spk_kem` starts right after `spk_dh`.
-const SPK_KEM_OFFSET: usize = SPK_DH_OFFSET + X25519_KEY_BYTES;
 
 fn fixed_identity() -> Identity {
     Identity::from_seed(&[7u8; IDENTITY_SEED_BYTES])
@@ -26,8 +24,7 @@ fn fixed_identity() -> Identity {
 fn sample_bundle() -> PreKeyBundle {
     let identity = fixed_identity();
     let spk_dh = X25519SecretKey::from([2u8; X25519_KEY_BYTES]).public_bytes();
-    let spk_kem = *identity.kem_encapsulation_key();
-    let spk = SignedPreKey::sign(&identity, 9, spk_dh, spk_kem);
+    let spk = SignedPreKey::sign(&identity, 9, spk_dh);
     let opk = Some((
         X25519SecretKey::from([3u8; X25519_KEY_BYTES]).public_bytes(),
         77u32,
@@ -57,7 +54,7 @@ fn prekey_bundle_round_trips_byte_for_byte() {
 fn prekey_bundle_without_opk_round_trips() {
     let identity = fixed_identity();
     let spk_dh = X25519SecretKey::from([2u8; X25519_KEY_BYTES]).public_bytes();
-    let spk = SignedPreKey::sign(&identity, 1, spk_dh, *identity.kem_encapsulation_key());
+    let spk = SignedPreKey::sign(&identity, 1, spk_dh);
     let bundle = PreKeyBundle::new(&identity, &spk, None).expect("bundle");
 
     let encoded = bundle.to_bytes();
@@ -84,17 +81,6 @@ fn tampered_spk_dh_fails_signature_verification() {
         PreKeyBundle::from_bytes(&encoded),
         Err(Error::InvalidSignature),
         "the wire form must be rejected, not only an in-memory bundle"
-    );
-}
-
-#[test]
-fn tampered_spk_kem_fails_signature_verification() {
-    let bundle = sample_bundle();
-    let mut encoded = bundle.to_bytes();
-    encoded[SPK_KEM_OFFSET] ^= 0x01;
-    assert_eq!(
-        PreKeyBundle::from_bytes(&encoded),
-        Err(Error::InvalidSignature)
     );
 }
 
@@ -182,43 +168,19 @@ fn non_canonical_ik_kem_is_rejected() {
 }
 
 #[test]
-fn non_canonical_spk_kem_is_rejected_by_the_owner_signed_bundle() {
-    let identity = fixed_identity();
-    let spk_dh = X25519SecretKey::from([2u8; X25519_KEY_BYTES]).public_bytes();
-    let spk_kem = [0xFFu8; ML_KEM_768_ENCAPSULATION_KEY_BYTES];
-
-    // The owner really signs these bytes, so a rejection is about the key and not about the
-    // signature: §3.2 requires `spk_kem` to decode as a canonical ML-KEM-768 key too.
-    let spk = SignedPreKey::sign(&identity, 9, spk_dh, spk_kem);
-    assert_eq!(spk.verify(&identity.signing_public()), Ok(()));
-    let bundle = PreKeyBundle::new(&identity, &spk, None).expect("the owner can publish it");
-    let encoded = bundle.to_bytes();
-    assert_eq!(
-        &encoded[SPK_KEM_OFFSET..SPK_KEM_OFFSET + ML_KEM_768_ENCAPSULATION_KEY_BYTES],
-        &spk_kem[..],
-        "the signed non-canonical key is what goes on the wire"
-    );
-
-    assert_eq!(
-        PreKeyBundle::from_bytes(&encoded),
-        Err(Error::InvalidEncapsulationKey)
-    );
-}
-
-#[test]
 fn signed_prekey_signature_covers_spk_id_big_endian() {
     let identity = fixed_identity();
     let spk_dh = X25519SecretKey::from([2u8; X25519_KEY_BYTES]).public_bytes();
-    let spk_kem = *identity.kem_encapsulation_key();
     // Chosen so that its big-endian and little-endian encodings differ byte for byte.
     let spk_id = 0x0102_0304u32;
-    let spk = SignedPreKey::sign(&identity, spk_id, spk_dh, spk_kem);
+    let spk = SignedPreKey::sign(&identity, spk_id, spk_dh);
 
+    // §3: the signature input is `spk_id ‖ spk_dh`, 36 bytes, with `spk_id` big-endian. No
+    // KEM material is covered, because no KEM material is signed (§3.1, decision D2).
     let message = |words: [u8; 4]| {
         let mut message = Vec::with_capacity(SIGNED_PREKEY_SIGNING_INPUT_BYTES);
         message.extend_from_slice(&words);
         message.extend_from_slice(&spk_dh);
-        message.extend_from_slice(&spk_kem);
         message
     };
     let big_endian = message(spk_id.to_be_bytes());
@@ -226,7 +188,7 @@ fn signed_prekey_signature_covers_spk_id_big_endian() {
     assert_eq!(
         identity.verify(&big_endian, spk.signature()),
         Ok(()),
-        "§3 signs spk_id || spk_dh || spk_kem with spk_id big-endian"
+        "§3 signs spk_id || spk_dh with spk_id big-endian"
     );
     assert_eq!(
         identity.verify(&message(spk_id.to_le_bytes()), spk.signature()),
@@ -235,27 +197,16 @@ fn signed_prekey_signature_covers_spk_id_big_endian() {
     );
 
     // The verified constructor reproduces exactly that prekey, and refuses the same swap.
-    let rebuilt = SignedPreKey::verify_parts(
-        &identity.signing_public(),
-        spk_id,
-        spk_dh,
-        spk_kem,
-        *spk.signature(),
-    )
-    .expect("a valid signature yields a verified prekey");
+    let rebuilt =
+        SignedPreKey::verify_parts(&identity.signing_public(), spk_id, spk_dh, *spk.signature())
+            .expect("a valid signature yields a verified prekey");
     assert_eq!(rebuilt, spk);
     assert_eq!(rebuilt.verify(&identity.signing_public()), Ok(()));
 
     let mut bad_signature = *spk.signature();
     bad_signature[0] ^= 0x01;
     assert_eq!(
-        SignedPreKey::verify_parts(
-            &identity.signing_public(),
-            spk_id,
-            spk_dh,
-            spk_kem,
-            bad_signature
-        ),
+        SignedPreKey::verify_parts(&identity.signing_public(), spk_id, spk_dh, bad_signature),
         Err(Error::InvalidSignature),
         "a raw part-assembly path may only return a prekey whose signature verified"
     );
@@ -265,8 +216,7 @@ fn signed_prekey_signature_covers_spk_id_big_endian() {
 fn only_verified_construction_yields_a_bundle_and_every_field_is_readable() {
     let identity = fixed_identity();
     let spk_dh = X25519SecretKey::from([2u8; X25519_KEY_BYTES]).public_bytes();
-    let spk_kem = *identity.kem_encapsulation_key();
-    let spk = SignedPreKey::sign(&identity, 9, spk_dh, spk_kem);
+    let spk = SignedPreKey::sign(&identity, 9, spk_dh);
     let opk_key = X25519SecretKey::from([3u8; X25519_KEY_BYTES]).public_bytes();
 
     // `new` signs, `from_bytes` verifies; those are the only two public ways to get here.
@@ -279,7 +229,6 @@ fn only_verified_construction_yields_a_bundle_and_every_field_is_readable() {
         assert_eq!(bundle.ik_kem(), identity.kem_encapsulation_key());
         assert_eq!(bundle.ik_sig(), &identity.signing_public());
         assert_eq!(bundle.spk_dh(), &spk_dh);
-        assert_eq!(bundle.spk_kem(), &spk_kem);
         assert_eq!(bundle.spk_id(), 9);
         assert_eq!(bundle.spk_sig(), spk.signature());
         assert_eq!(bundle.opk(), Some((opk_key, 77)));
@@ -290,12 +239,18 @@ fn only_verified_construction_yields_a_bundle_and_every_field_is_readable() {
         assert_eq!(bundle.spk(), spk);
     }
 
+    // The encoding puts `spk_dh` at its documented offset, i.e. `ik_kem` is the only ML-KEM
+    // key in the bundle: there is no signed-prekey KEM key (§3.1, decision D2).
+    assert_eq!(
+        &bundle.to_bytes()[SPK_DH_OFFSET..SPK_DH_OFFSET + X25519_KEY_BYTES],
+        &spk_dh[..]
+    );
+
     // A tampered bundle cannot become a bundle: the parser refuses it instead.
-    let spk_id_offset = SPK_KEM_OFFSET + ML_KEM_768_ENCAPSULATION_KEY_BYTES;
+    let spk_id_offset = SPK_DH_OFFSET + X25519_KEY_BYTES;
     let spk_sig_offset = spk_id_offset + 4;
     for (offset, described) in [
         (SPK_DH_OFFSET, "spk_dh"),
-        (SPK_KEM_OFFSET, "spk_kem"),
         (spk_id_offset, "spk_id"),
         (spk_sig_offset, "spk_sig"),
     ] {
@@ -434,9 +389,9 @@ fn key_sizes_match_the_protocol() {
     assert_eq!(ML_KEM_768_ENCAPSULATION_KEY_BYTES, 1184);
     assert_eq!(ML_KEM_768_CIPHERTEXT_BYTES, 1088);
     assert_eq!(IDENTITY_SEED_BYTES, 128);
-    assert_eq!(SIGNED_PREKEY_SIGNING_INPUT_BYTES, 1220);
-    assert_eq!(PRE_KEY_BUNDLE_BYTES, 2533);
-    assert_eq!(PRE_KEY_BUNDLE_WITH_OPK_BYTES, 2569);
+    assert_eq!(SIGNED_PREKEY_SIGNING_INPUT_BYTES, 36);
+    assert_eq!(PRE_KEY_BUNDLE_BYTES, 1349);
+    assert_eq!(PRE_KEY_BUNDLE_WITH_OPK_BYTES, 1385);
 
     let identity = fixed_identity();
     assert_eq!(identity.kem_encapsulation_key().len(), 1184);

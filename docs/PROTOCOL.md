@@ -14,14 +14,17 @@ existing `ordered`, `envelope`, `replay` or `chrono` modes.
 | Role | Algorithm | Parameters |
 |---|---|---|
 | AEAD | AES-256-GCM | 32-byte key, 96-bit nonce, 128-bit tag |
-| KDF | HKDF-SHA-256 | see §4 for labels |
+| KDF | HKDF-SHA-256 | see §2 for labels |
 | MAC | HMAC-SHA-256 | chain key ratchet |
 | DH | X25519 | RFC 7748 |
-| KEM | ML-KEM-768 | FIPS 203, NIST category 3 |
+| KEM | ML-KEM-768 | FIPS 203, NIST category 3; session establishment only (§5.1, §9) |
 | Signature | Ed25519 | RFC 8032 |
 | Entropy | `getrandom` | single OS source, no `rand_core` coupling |
 
 Every secret is zeroized on drop. The crate is `#![deny(unsafe_code)]` outside the FFI boundary.
+
+ML-KEM appears exactly once, in the initial handshake (§5.1). The Double Ratchet of §6 is
+X25519 plus symmetric chains and contains no KEM; §9 states what that does and does not buy.
 
 ---
 
@@ -32,12 +35,16 @@ reused for different purposes.
 
 | Label | Output | Used by |
 |---|---|---|
-| `CN4:handshake:sk` | 32 bytes | initial shared secret (§5) |
-| `CN4:handshake:confirm` | 32 bytes | initial message AEAD key (§5.3) |
+| `CN4:handshake:sk` | 32 bytes | initial shared secret (§5.1) |
+| `CN4:handshake:confirm` | 32 bytes | initial message AEAD key (§5.2) |
+| `CN4:handshake:nonce` | 12 bytes | initial message AEAD nonce (§5.2) |
 | `CN4:ratchet:root` | 64 bytes | root + chain key (§6.1) |
 | `CN4:ratchet:msgkey` | 44 bytes | 32-byte message key ‖ 12-byte nonce (§6.2) |
 | `CN4:header:digest` | 32 bytes | header transcript hash |
-| `CN4:fingerprint` | 32 bytes | human-verifiable identity fingerprint |
+| `CN4:fingerprint` | 32 bytes | human-verifiable identity fingerprint (§3) |
+
+Every HKDF invocation in this document uses the RFC 5869 default salt of `HashLen` zero
+bytes unless a different salt is stated explicitly.
 
 ---
 
@@ -75,12 +82,16 @@ PreKeyBundle {
     ik_kem:   [u8; 1184]
     ik_sig:   [u8; 32]
     spk_dh:   [u8; 32]           // signed prekey, X25519
-    spk_kem:  [u8; 1184]         // signed prekey, ML-KEM-768
     spk_id:   u32
-    spk_sig:  [u8; 64]           // Ed25519 over spk_id ‖ spk_dh ‖ spk_kem, spk_id big-endian
+    spk_sig:  [u8; 64]           // Ed25519 over spk_id ‖ spk_dh, spk_id big-endian
     opk:      Option<([u8; 32], u32)>   // one-time prekey, consumed once
 }
 ```
+
+There is no ML-KEM signed prekey. The KEM appears once in a session, in the initial handshake
+(§5.1), and it encapsulates to the identity key `ik_kem`; the ratchet of §6 is X25519 only,
+so a signed-prekey KEM key would be signed but never used. Unused signed key material is an
+audit liability, so the field does not exist.
 
 ### 3.1 Byte encoding
 
@@ -91,7 +102,6 @@ ik_dh    32
 ik_kem   1184
 ik_sig   32
 spk_dh   32
-spk_kem  1184
 spk_id   4      u32 big-endian
 spk_sig  64
 opk_flag 1      0x00 = absent, 0x01 = present
@@ -99,9 +109,10 @@ opk_flag 1      0x00 = absent, 0x01 = present
 [opk_id  4]     u32 big-endian, present iff opk_flag == 0x01
 ```
 
-The total is **2533 bytes without** an one-time prekey and **2569 bytes with** one. An
+The total is **1349 bytes without** an one-time prekey and **1385 bytes with** one. An
 `opk_flag` other than `0x00` or `0x01` is rejected, and so are trailing bytes after the last
-field. `spk_id` and `opk_id` are big-endian everywhere, including inside the signature input.
+field. `spk_id` and `opk_id` are big-endian everywhere, including inside the signature input,
+which is `spk_id ‖ spk_dh` and therefore exactly **36 bytes**.
 
 The fingerprint salt is the RFC 5869 default of `HashLen` zero bytes, the same convention used
 in §5.1. It is spelled out because "HKDF without a salt" is easy to implement as `salt = None`,
@@ -112,9 +123,9 @@ as a zero-length salt, or as `salt = ikm`, and only the first of those matches t
 A stateless parser cannot know whether an one-time prekey was already consumed; that fact lives
 wherever the bundles are stored. The split is therefore explicit.
 
-Enforced by `from_bytes`: the total length is exactly 2533 or 2569; `opk_flag` is `0x00` or
-`0x01`; `ik_kem` and `spk_kem` decode as canonical ML-KEM-768 encapsulation keys; `spk_sig`
-verifies under `ik_sig` over `spk_id ‖ spk_dh ‖ spk_kem` with `spk_id` big-endian.
+Enforced by `from_bytes`: the total length is exactly 1349 or 1385; `opk_flag` is `0x00` or
+`0x01`; `ik_kem` decodes as a canonical ML-KEM-768 encapsulation key; `spk_sig` verifies
+under `ik_sig` over `spk_id ‖ spk_dh` with `spk_id` big-endian.
 
 Enforced by the application or its prekey server: an `opk` is removed after a single successful
 handshake, and presenting an already-consumed `opk_id` is a protocol violation. In this crate
@@ -151,7 +162,7 @@ the 128 bytes with a memory-hard password KDF first, and are responsible for tha
 
 ### 3.4 What `spk_sig` covers, and the one thing it cannot
 
-`spk_sig` binds `spk_id`, `spk_dh` and `spk_kem` to `ik_sig`. It deliberately does **not** cover
+`spk_sig` binds `spk_id` and `spk_dh` to `ik_sig`. It deliberately does **not** cover
 `ik_dh`, `ik_kem` or `ik_sig` themselves: a key signing for itself establishes nothing.
 
 The consequence must be stated plainly, because it is the most commonly misunderstood property
@@ -176,31 +187,38 @@ authentic". The correct reading is: "the signed prekey belongs to whoever contro
 ```
 offset  size        field
 0       1           version = 4
-1       1           flags           (bit 0 = ratchet step, bit 1 = has user AAD)
+1       1           flags           (bit 1 = has user AAD; every other bit MUST be 0)
 2       32          dh_pub          ratchet public key (X25519)
 34      4           pn              previous chain length   (u32 BE)
 38      4           n               message number in chain (u32 BE)
-42      2           kem_ct_len      u16 BE; 0 or 1088
-44      kem_ct_len  kem_ct          ML-KEM-768 ciphertext, present iff flag bit 0
-..      rest        ciphertext      AEAD output (payload ‖ 16-byte tag)
+42      rest        ciphertext      AEAD output (payload ‖ 16-byte tag)
 ```
 
+The header is **fixed size at 42 bytes**; only the ciphertext varies. There is no KEM
+ciphertext in the header and no length field for one, because the ratchet of §6 is X25519
+only (§6.1). A variable-length KEM field would have cost 1088 bytes plus a length prefix in
+every header, in both directions.
+
+`flags` bit 1 means "the message carries user AAD". Bit 0 is reserved and MUST be `0`. A
+parser rejects every set bit other than bit 1 instead of ignoring it, so a flag introduced by
+a later version cannot be silently accepted by an older implementation.
+
 `n` and `pn` are `u32`, not `u64`. A chain of 2³² messages is far beyond any realistic
-bound; the smaller field keeps the header at 44 bytes in the common case. A chain that
-would exceed `u32::MAX` MUST force a ratchet step instead of wrapping.
+bound; the smaller field keeps the header at 42 bytes. A chain that would exceed `u32::MAX`
+MUST force a ratchet step instead of wrapping.
 
 The **associated data** for the AEAD is
 
 ```
-AAD = "CN4:ad" ‖ header_bytes(0..44 + kem_ct_len) ‖ user_aad
+AAD = "CN4:ad" ‖ header_bytes(0..42) ‖ user_aad
 ```
 
 so every header field, including `n`, `pn` and `dh_pub`, is authenticated. A modified
 header yields an authentication failure, never a confusing success.
 
 Parsing MUST be total: every length is checked before slicing, and the parser returns a
-typed error rather than panicking. `kem_ct_len` values other than `0` or `1088` are
-rejected. Trailing bytes after the ciphertext are rejected.
+typed error rather than panicking. A message shorter than the 42-byte header plus the
+16-byte AEAD tag is rejected, and so are trailing bytes after the ciphertext.
 
 ---
 
@@ -226,9 +244,10 @@ SK = HKDF-SHA256(
 ```
 
 Mixing the classical X25519 outputs with an ML-KEM shared secret means an attacker must
-break **both** to recover `SK`. This is the hybrid property: the protocol remains secure
-today if ML-KEM is later broken, and remains secure against a future quantum attacker if
-X25519 is the weaker link.
+break **both** to recover `SK`: the session survives a break of ML-KEM, and it survives a
+future quantum attacker who has broken X25519. This hybrid property covers **session
+establishment only**. The Double Ratchet then protects the session with X25519 alone (§6),
+and §9 states exactly what that leaves exposed.
 
 ### 5.2 Initial message
 
@@ -240,7 +259,7 @@ InitialMessage {
     flags         : u8
     a_ik_dh       : [u8; 32]
     a_ek          : [u8; 32]
-    a_ik_kem      : [u8; 1184]      // so B can answer with a KEM encapsulation to A
+    a_ik_kem      : [u8; 1184]      // A's identity KEM, so B learns A's identity components
     spk_id        : u32
     opk_id        : Option<u32>
     kem_ct        : [u8; 1088]
@@ -251,12 +270,34 @@ InitialMessage {
 with
 
 ```
-K_conf = HKDF-SHA256(ikm = SK, info = "CN4:handshake:confirm", len = 32)
-AD     = a_ik_dh ‖ B.ik_dh ‖ B.ik_kem
+K_conf  = HKDF-SHA256(ikm = SK, info = "CN4:handshake:confirm", len = 32)
+N_conf  = first 12 bytes of HKDF-SHA256(ikm = K_conf, info = "CN4:handshake:nonce", len = 12)
+AD      = a_ik_dh ‖ B.ik_dh ‖ B.ik_kem
 ```
 
 The plaintext contains `A.ik_sig.public` and a signature over the transcript, so `B`
 learns and can verify `A`'s identity binding in the same round trip.
+
+The nonce is **derived, not fixed**. A fixed all-zero nonce is only safe while `K_conf` is
+unique; deriving it removes that assumption at no cost. `N_conf` is never transmitted — both
+sides recompute it from `K_conf`.
+
+#### 5.2.1 What §5.2 fixes exactly
+
+The field list above is order-normative in this document, so a second implementation can
+interoperate:
+
+- byte order of the initial message: `version ‖ flags ‖ a_ik_dh ‖ a_ek ‖ a_ik_kem ‖ spk_id ‖
+  [opk_id] ‖ kem_ct ‖ ciphertext`, every integer big-endian, with `opk_id` present only when
+  `flags` bit 0 is set;
+- `flags` bit 0 means "one-time prekey present"; every other bit MUST be `0` and a parser
+  rejects the message otherwise, including a `flags` byte that disagrees with the total
+  length;
+- total size is **2454 bytes without** a one-time prekey and **2458 bytes with** one;
+- the confirmation plaintext is `a_ik_sig ‖ signature`, **96 bytes**, with no length prefix;
+- the signed transcript is the initial-message header bytes (everything before the
+  ciphertext) followed by `AD`;
+- the confirmation AEAD nonce is `N_conf`, the 12-byte derivation above.
 
 ### 5.3 After the handshake
 
@@ -269,25 +310,37 @@ ratchet rules of §6, using `B.spk_dh` as the initial remote ratchet key.
 
 ### 6.1 Root key ratchet
 
+The ratchet is **X25519 only**. Each root-key step mixes one Diffie-Hellman output, and
+nothing else:
+
 On a receiving-headers step (a message arrives with a new `dh_pub`):
 
 ```
-(dh_out)          = X25519(our_ratchet_sk, their_new_dh_pub)
-(ct_kem, ss_kem)  = ML-KEM-768.encapsulate(their_kem_ek)
-(RK', CKr)        = HKDF-SHA256(
-                        salt = RK,
-                        ikm  = dh_out ‖ ss_kem,
-                        info = "CN4:ratchet:root",
-                        len  = 64
-                    )
-our_ratchet_sk    = fresh X25519 keypair
-(ct_kem_out)      = the encapsulation carried in the next header
-(RK'', CKs)       = HKDF-SHA256(salt = RK', ikm = dh_out_out ‖ ss_out, info = "CN4:ratchet:root", len = 64)
+(dh_recv)       = X25519(our_ratchet_sk, their_new_dh_pub)
+(RK', CKr)      = HKDF-SHA256(salt = RK, ikm = dh_recv, info = "CN4:ratchet:root", len = 64)
+our_ratchet_sk  = fresh X25519 keypair
+(dh_send)       = X25519(our_ratchet_sk, their_new_dh_pub)
+(RK'', CKs)     = HKDF-SHA256(salt = RK', ikm = dh_send, info = "CN4:ratchet:root", len = 64)
 ```
 
-The post-quantum cost (1088-byte ciphertext, one ML-KEM encapsulation) is paid **only**
-here, on a ratchet step, never per message. A typical conversation performs a handful of
-ratchet steps, so the amortized cost is negligible.
+Both steps take the same freshly received `their_new_dh_pub`. The first uses the local
+ratchet key that is being replaced and completes the **receiving** chain; the second uses
+the fresh local key and opens the **sending** chain. `our_ratchet_pub` is the `dh_pub`
+carried in the next outgoing header (§4).
+
+There is no KEM in the ratchet, and this is a deliberate design decision rather than an
+omission:
+
+- ML-KEM is a key-encapsulation mechanism, not Diffie-Hellman. A ratchet step needs both
+  parties to contribute fresh ephemeral material in both directions.
+- A KEM gives the responder no way to encapsulate back without the initiator's encapsulation
+  key, and the §4 header does not carry one.
+- Carrying it would add 1184 bytes to **every** header, in both directions, and the header is
+  bound into the AEAD of every message.
+
+Post-quantum protection therefore covers session establishment (§5.1), and the ratchet keeps
+its classical forward secrecy and post-compromise security. §9 states exactly what is and is
+not post-quantum here.
 
 ### 6.2 Symmetric chain ratchet
 
@@ -331,8 +384,6 @@ SessionState {
     ckr:       Option<[u8; 32]>
     dh_s_sk:   X25519 secret
     dh_s_pub:  [u8; 32]
-    kem_s_dk:  ML-KEM-768 decapsulation key
-    kem_r_ek:  ML-KEM-768 encapsulation key
     dh_r:      Option<[u8; 32]>
     ns:        u32
     nr:        u32
@@ -340,6 +391,9 @@ SessionState {
     skipped:   BTreeMap<(dh_pub, n), msg_key>
 }
 ```
+
+There is no KEM key in the session state: §6.1's ratchet is X25519 only, and the ML-KEM
+encapsulation of §5.1 is consumed once, when it produces `rk`.
 
 Persisted state is sealed with AES-256-GCM under a key derived from the application's
 storage secret, and the AAD binds the version, the full `dh_s_pub` and a monotonically
@@ -359,8 +413,9 @@ last accepted one MUST be rejected — this is the rollback defence, and unlike 
 - **Post-compromise security**: after an attacker loses control of a device, the next
   completed DH ratchet step produces keys the attacker cannot derive. A purely symmetric
   ratchet does not have this property; this protocol does.
-- **Post-quantum resistance of key establishment**: breaking X25519 alone, or ML-KEM alone,
-  is not enough.
+- **Post-quantum resistance of session establishment**: recovering the session key of §5
+  requires breaking both X25519 and ML-KEM. This covers establishment only; the ratchet of
+  §6 is classical, and §9 says what that means.
 - **Out-of-order and lossy delivery** within the skip bounds of §6.3.
 - **Replay rejection** for every message whose key was already consumed.
 
@@ -368,6 +423,14 @@ last accepted one MUST be rejected — this is the rollback defence, and unlike 
 
 State this plainly to users; do not let the README imply otherwise.
 
+- **No post-quantum ratchet.** ML-KEM protection covers **session establishment only**
+  (§5.1). An adversary who records traffic today and later obtains a cryptographically
+  relevant quantum computer can break the X25519 ratchet steps of §6, and with them the keys
+  of every chain derived after the handshake. What that adversary does *not* get is the
+  hybrid session key established in §5. A post-quantum ratchet — for example Signal's *SPQR*
+  line of work, which ratchets a KEM rather than a DH — is **future work and is not
+  implemented here**. Nothing in this document should be read as claiming that the whole
+  channel is post-quantum secure.
 - **No identity verification.** The protocol produces a fingerprint; deciding that a
   fingerprint belongs to the right person is a UI and human problem. Without out-of-band
   verification, a malicious prekey server can substitute a bundle (MITM).
@@ -415,4 +478,6 @@ second implementation can assert byte equality, not just round-trip success.
 - NIST SP 800-38D, *Galois/Counter Mode*.
 - Signal, *The Double Ratchet Algorithm*.
 - Signal, *The PQXDH Key Agreement Protocol*.
+- Signal, *SPQR*: the sparse post-quantum ratchet line of work, cited as future work in §9
+  and not implemented here.
 - RFC 9420, *The Messaging Layer Security Protocol*.

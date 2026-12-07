@@ -28,11 +28,11 @@ pub enum Error {
     },
     /// The one-time-prekey presence flag of a bundle was neither `0` nor `1`.
     InvalidOneTimePreKeyTag(u8),
-    /// The ML-KEM-768 encapsulation key did not decode as a canonical key (§3).
+    /// The ML-KEM-768 identity encapsulation key did not decode as a canonical key (§3).
     InvalidEncapsulationKey,
     /// The Ed25519 signing key embedded in a bundle is not a valid public key.
     InvalidSigningKey,
-    /// The Ed25519 signature over `spk_id ‖ spk_dh ‖ spk_kem` did not verify (§3).
+    /// The Ed25519 signature over `spk_id ‖ spk_dh` did not verify (§3).
     InvalidSignature,
     /// A one-time prekey id is unknown to the store: it was never inserted.
     OneTimePreKeyNotFound(u32),
@@ -64,10 +64,7 @@ impl fmt::Display for Error {
             }
             Error::InvalidSigningKey => write!(f, "Ed25519 signing key is not a valid public key"),
             Error::InvalidSignature => {
-                write!(
-                    f,
-                    "Ed25519 signature over spk_id || spk_dh || spk_kem did not verify"
-                )
+                write!(f, "Ed25519 signature over spk_id || spk_dh did not verify")
             }
             Error::OneTimePreKeyNotFound(id) => {
                 write!(f, "one-time prekey {id} is not in the store")

@@ -7,6 +7,10 @@
 //! handshake that turns a prekey bundle into a session root key, in [`handshake`]. The
 //! Double Ratchet itself (§6) and the v4 packet codec (§4) are **not** here.
 //!
+//! Post-quantum protection covers session establishment only: §5.1 mixes an ML-KEM-768
+//! encapsulation into the initial shared secret, while §6's ratchet is X25519-only (§9 says
+//! what that does and does not buy).
+//!
 //! Everything here is gated behind the `pq` cargo feature, which is enabled by default;
 //! `--no-default-features` removes this module and the PQ dependencies entirely.
 //!
@@ -67,6 +71,8 @@ pub mod labels {
     pub const HANDSHAKE_SK: &[u8] = b"CN4:handshake:sk";
     /// 32-byte initial-message AEAD key, §5.2.
     pub const HANDSHAKE_CONFIRM: &[u8] = b"CN4:handshake:confirm";
+    /// 12-byte initial-message AEAD nonce, §5.2.
+    pub const HANDSHAKE_NONCE: &[u8] = b"CN4:handshake:nonce";
     /// 64-byte root + chain key pair, §6.1.
     pub const RATCHET_ROOT: &[u8] = b"CN4:ratchet:root";
     /// 44-byte message key ‖ nonce, §6.2.
