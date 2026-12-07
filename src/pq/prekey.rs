@@ -5,10 +5,13 @@
 //! the identity components, a signed prekey (X25519 + ML-KEM-768, both signed by the identity
 //! Ed25519 key) and at most one one-time prekey.
 //!
-//! Two rules of §3 are enforced here:
+//! Three rules of §3 are enforced here:
 //!
 //! - `spk_sig` MUST be verified before the bundle is used, so [`PreKeyBundle::from_bytes`]
 //!   rejects a bundle whose signature does not verify;
+//! - an unverified bundle MUST be unconstructible, so [`PreKeyBundle`]'s fields are private
+//!   and the type can only be obtained from [`PreKeyBundle::new`] (which signs) or
+//!   [`PreKeyBundle::from_bytes`] (which verifies) — never by assembling raw parts;
 //! - an `opk` MUST be removed after a single successful handshake, so
 //!   [`OneTimePreKeyStore::take`] consumes an id exactly once and refuses every reuse.
 
@@ -86,11 +89,28 @@ impl SignedPreKey {
         }
     }
 
+    /// Rebuilds a signed prekey from raw parts **after** verifying the signature.
+    ///
+    /// This is the only way to obtain a [`SignedPreKey`] from bytes other than signing it,
+    /// so a prekey that never passed a signature check cannot be named by a caller.
+    pub fn verify_parts(
+        identity_signing_key: &[u8; ED25519_KEY_BYTES],
+        spk_id: u32,
+        spk_dh: [u8; X25519_KEY_BYTES],
+        spk_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
+        signature: [u8; ED25519_SIGNATURE_BYTES],
+    ) -> Result<Self, Error> {
+        let spk = Self::from_parts(spk_id, spk_dh, spk_kem, signature);
+        spk.verify(identity_signing_key)?;
+        Ok(spk)
+    }
+
     /// Rebuilds a signed prekey from raw parts **without** verifying anything.
     ///
-    /// Use [`SignedPreKey::verify`] before trusting the result; this constructor exists so a
-    /// received bundle can be inspected and tampered with safely in tests.
-    pub fn from_parts(
+    /// Crate-private on purpose: public callers obtain a [`SignedPreKey`] only through
+    /// [`SignedPreKey::sign`] or [`SignedPreKey::verify_parts`], so outside this module an
+    /// unverified prekey is not representable.
+    pub(crate) fn from_parts(
         spk_id: u32,
         spk_dh: [u8; X25519_KEY_BYTES],
         spk_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
@@ -135,24 +155,29 @@ impl SignedPreKey {
 }
 
 /// A published prekey bundle, exactly the field set and byte sizes of §3.
+///
+/// Every field is private and every construction path checks `spk_sig`: either
+/// [`PreKeyBundle::new`], which signs with an [`Identity`], or [`PreKeyBundle::from_bytes`],
+/// which verifies the signature it parsed. A bundle that was never signature-checked is
+/// therefore not representable, and reading is done through the accessors below.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreKeyBundle {
-    /// X25519 identity public key.
-    pub ik_dh: [u8; X25519_KEY_BYTES],
-    /// ML-KEM-768 identity encapsulation key.
-    pub ik_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
-    /// Ed25519 identity signing public key.
-    pub ik_sig: [u8; ED25519_KEY_BYTES],
-    /// Signed-prekey X25519 public key.
-    pub spk_dh: [u8; X25519_KEY_BYTES],
-    /// Signed-prekey ML-KEM-768 encapsulation key.
-    pub spk_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
-    /// Signed-prekey identifier, covered by `spk_sig`.
-    pub spk_id: u32,
-    /// Ed25519 signature over `spk_id ‖ spk_dh ‖ spk_kem`.
-    pub spk_sig: [u8; ED25519_SIGNATURE_BYTES],
-    /// One-time prekey, `(public key, id)`, consumed at most once.
-    pub opk: Option<([u8; X25519_KEY_BYTES], u32)>,
+    // X25519 identity public key.
+    ik_dh: [u8; X25519_KEY_BYTES],
+    // ML-KEM-768 identity encapsulation key.
+    ik_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
+    // Ed25519 identity signing public key.
+    ik_sig: [u8; ED25519_KEY_BYTES],
+    // Signed-prekey X25519 public key.
+    spk_dh: [u8; X25519_KEY_BYTES],
+    // Signed-prekey ML-KEM-768 encapsulation key.
+    spk_kem: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
+    // Signed-prekey identifier, covered by `spk_sig`.
+    spk_id: u32,
+    // Ed25519 signature over `spk_id ‖ spk_dh ‖ spk_kem`.
+    spk_sig: [u8; ED25519_SIGNATURE_BYTES],
+    // One-time prekey, `(public key, id)`, consumed at most once.
+    opk: Option<([u8; X25519_KEY_BYTES], u32)>,
 }
 
 impl PreKeyBundle {
@@ -179,7 +204,52 @@ impl PreKeyBundle {
         })
     }
 
-    /// The signed prekey carried by this bundle, still unverified.
+    /// X25519 identity public key of the publisher.
+    pub fn ik_dh(&self) -> &[u8; X25519_KEY_BYTES] {
+        &self.ik_dh
+    }
+
+    /// ML-KEM-768 identity encapsulation key of the publisher, as the 1184 canonical bytes
+    /// of §3.
+    pub fn ik_kem(&self) -> &[u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES] {
+        &self.ik_kem
+    }
+
+    /// Ed25519 identity signing public key of the publisher.
+    pub fn ik_sig(&self) -> &[u8; ED25519_KEY_BYTES] {
+        &self.ik_sig
+    }
+
+    /// Signed-prekey X25519 public key.
+    pub fn spk_dh(&self) -> &[u8; X25519_KEY_BYTES] {
+        &self.spk_dh
+    }
+
+    /// Signed-prekey ML-KEM-768 encapsulation key, as canonical bytes.
+    pub fn spk_kem(&self) -> &[u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES] {
+        &self.spk_kem
+    }
+
+    /// Signed-prekey identifier, covered by [`PreKeyBundle::spk_sig`].
+    pub fn spk_id(&self) -> u32 {
+        self.spk_id
+    }
+
+    /// Ed25519 signature over `spk_id ‖ spk_dh ‖ spk_kem`, with `spk_id` big-endian.
+    pub fn spk_sig(&self) -> &[u8; ED25519_SIGNATURE_BYTES] {
+        &self.spk_sig
+    }
+
+    /// One-time prekey as `(public key, id)`, if the publisher supplied one.
+    pub fn opk(&self) -> Option<([u8; X25519_KEY_BYTES], u32)> {
+        self.opk
+    }
+
+    /// The signed prekey carried by this bundle.
+    ///
+    /// The bundle could only be built by [`PreKeyBundle::new`] or
+    /// [`PreKeyBundle::from_bytes`], both of which check `spk_sig`, so the returned
+    /// [`SignedPreKey`] is verified against this bundle's `ik_sig`.
     pub fn spk(&self) -> SignedPreKey {
         SignedPreKey::from_parts(self.spk_id, self.spk_dh, self.spk_kem, self.spk_sig)
     }
@@ -232,9 +302,12 @@ impl PreKeyBundle {
     ///
     /// Rejects, with a typed error: any length other than [`PRE_KEY_BUNDLE_BYTES`] or
     /// [`PRE_KEY_BUNDLE_WITH_OPK_BYTES`], a one-time-prekey flag other than `0`/`1`, an
-    /// `ik_kem` that is not a canonical ML-KEM-768 encapsulation key, and an `spk_sig` that
-    /// does not verify. One-time-prekey *reuse* cannot be decided from bytes alone; that is
-    /// [`OneTimePreKeyStore::take`]'s job.
+    /// `ik_kem` or `spk_kem` that is not a canonical ML-KEM-768 encapsulation key, and an
+    /// `spk_sig` that does not verify. One-time-prekey *reuse* cannot be decided from bytes
+    /// alone; that is [`OneTimePreKeyStore::take`]'s job.
+    ///
+    /// The checks run in that order (length, flag, canonical key decodes, signature), so a
+    /// bundle with a malformed key is reported as such even when its signature is valid.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         match bytes.len() {
             PRE_KEY_BUNDLE_BYTES | PRE_KEY_BUNDLE_WITH_OPK_BYTES => {}
@@ -267,6 +340,7 @@ impl PreKeyBundle {
         }
 
         validate_encapsulation_key(&ik_kem)?;
+        validate_encapsulation_key(&spk_kem)?;
 
         let bundle = Self {
             ik_dh,

@@ -166,7 +166,9 @@ impl Identity {
     ///
     /// The seed is used verbatim, not hashed: `ik_dh` takes the first 32 bytes, `ik_kem` the
     /// next 64 (the ML-KEM decapsulation-key seed) and `ik_sig` the last 32. Round-tripping
-    /// [`Identity::secret_seed`] through this function reproduces the identity exactly.
+    /// [`Identity::secret_seed`] through this function reproduces the identity exactly. The
+    /// layout is normative in `docs/PROTOCOL.md` §3.3 and is intended for deterministic test
+    /// vectors, never for expanding a low-entropy human secret.
     pub fn from_seed(seed: &[u8; IDENTITY_SEED_BYTES]) -> Self {
         let (dh_bytes, rest) = seed.split_at(X25519_KEY_BYTES);
         let (kem_bytes, sig_bytes) = rest.split_at(ML_KEM_768_SEED_BYTES);
@@ -187,14 +189,31 @@ impl Identity {
     }
 
     /// Imports an identity from its three secret components, checking every length first.
+    ///
+    /// Each component is copied into its own buffer, so a wrong length in a later component
+    /// must not leave an earlier secret copy in memory: every failure path zeroizes what has
+    /// already been built before returning.
     pub fn from_secret_bytes(
         x25519_secret: &[u8],
         kem_seed: &[u8],
         ed25519_secret: &[u8],
     ) -> Result<Self, Error> {
         let mut dh = copy_bytes::<X25519_KEY_BYTES>(x25519_secret, "x25519 secret key")?;
-        let mut kem = copy_bytes::<ML_KEM_768_SEED_BYTES>(kem_seed, "ml-kem seed")?;
-        let mut sig = copy_bytes::<ED25519_KEY_BYTES>(ed25519_secret, "ed25519 secret key")?;
+        let mut kem = match copy_bytes::<ML_KEM_768_SEED_BYTES>(kem_seed, "ml-kem seed") {
+            Ok(kem) => kem,
+            Err(error) => {
+                dh.zeroize();
+                return Err(error);
+            }
+        };
+        let mut sig = match copy_bytes::<ED25519_KEY_BYTES>(ed25519_secret, "ed25519 secret key") {
+            Ok(sig) => sig,
+            Err(error) => {
+                dh.zeroize();
+                kem.zeroize();
+                return Err(error);
+            }
+        };
 
         let identity = Self::from_parts(dh, &kem, sig);
         dh.zeroize();
@@ -211,8 +230,9 @@ impl Identity {
         let mut seed = KemSeed::<MlKem768>::from(*kem_seed);
         let (ik_kem_dk, ik_kem_ek) = MlKem768::from_seed(&seed);
         seed.zeroize();
-        // `to_bytes` is the 64-byte seed form this module always round-trips; never a
-        // legacy expanded key, so it cannot panic.
+        // `EncapsulationKey::to_bytes` is the 1184-byte canonical encoding of the
+        // encapsulation key (§3). The 64-byte seed form belongs to the decapsulation key,
+        // which is a different value and is never what this expression returns.
         let ek_bytes: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES] = ik_kem_ek.to_bytes().into();
         Self {
             ik_dh: X25519SecretKey::from(dh),
@@ -223,10 +243,13 @@ impl Identity {
     }
 
     /// Exports the raw identity secrets so the identity can be restored elsewhere.
+    ///
+    /// The layout is the one [`Identity::from_seed`] takes, documented in `docs/PROTOCOL.md`
+    /// §3.3: `ik_dh (32) ‖ ik_kem seed (64) ‖ ik_sig (32)`.
     pub fn secret_seed(&self) -> IdentitySeed {
         let mut bytes = [0u8; IDENTITY_SEED_BYTES];
 
-        let dh = self.ik_dh.to_bytes();
+        let mut dh = self.ik_dh.to_bytes();
         let mut kem: [u8; ML_KEM_768_SEED_BYTES] = self.ik_kem_dk.to_bytes().into();
         let mut sig = self.ik_sig.to_bytes();
 
@@ -234,6 +257,9 @@ impl Identity {
         bytes[X25519_KEY_BYTES..X25519_KEY_BYTES + ML_KEM_768_SEED_BYTES].copy_from_slice(&kem);
         bytes[X25519_KEY_BYTES + ML_KEM_768_SEED_BYTES..].copy_from_slice(&sig);
 
+        // All three temporaries are secret copies of the identity; none may outlive this
+        // call, so every one of them is zeroized, not just the KEM and signature.
+        dh.zeroize();
         kem.zeroize();
         sig.zeroize();
         IdentitySeed { bytes }

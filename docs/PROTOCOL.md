@@ -123,6 +123,32 @@ instead of silently reusing the key.
 
 Note: ML-KEM encapsulation keys are not fully validated by decoding alone; see §9.
 
+### 3.3 Deterministic identity seed
+
+An implementation MAY import and export the whole identity as a single fixed-size seed. The
+layout is **normative**, because a seed exported by one implementation must reproduce the
+same identity in another:
+
+```
+identity_seed = ik_dh_sk ‖ ik_kem_seed ‖ ik_sig_sk
+ik_dh_sk      32    X25519 secret key (RFC 7748)
+ik_kem_seed   64    ML-KEM-768 decapsulation-key seed (FIPS 203)
+ik_sig_sk     32    Ed25519 secret key (RFC 8032)
+```
+
+The total is exactly **128 bytes**. The components appear in the order above, `ik_dh_sk`
+first, `ik_sig_sk` last, and each is used **verbatim**: the seed is a plain concatenation and
+is **not** hashed, stretched, or domain-separated before use. No counter, version byte, or
+checksum is prepended or appended. Importing the 128-byte seed is equivalent to holding the
+identity and MUST be treated as such, including zeroization after use.
+
+This form exists so deterministic test vectors (§10) can be reproduced and so an application
+can back up or migrate an identity byte-exactly. It is **not** a key-derivation function for
+human input: because the layout is raw and unhashed, feeding it a password, a passphrase, or
+any other low-entropy secret derives an identity that is only as strong as that secret, with
+no key stretching at all. Applications needing an identity from a human secret MUST derive
+the 128 bytes with a memory-hard password KDF first, and are responsible for that choice.
+
 ---
 
 ## 4. Wire format v4
