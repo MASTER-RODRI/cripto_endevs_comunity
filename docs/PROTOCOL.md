@@ -462,11 +462,21 @@ SessionState {
 There is no KEM key in the session state: §6.1's ratchet is X25519 only, and the ML-KEM
 encapsulation of §5.1 is consumed once, when it produces `rk`.
 
-Two pieces of local bookkeeping above are not on the wire and not part of the persisted state:
-the skipped-key insertion order, and a **receive generation** incremented on every successful
-commit. §7.1 requires a plan made against a state that has since moved to be rejected. `nr` and
-`dh_r` cannot express that on their own, because consuming a cached skipped key changes
-neither; a counter that advances on every commit can.
+Two pieces of local bookkeeping above are not on the wire: the skipped-key insertion order, and
+a **receive generation** incremented on every successful commit. §7.1 requires a plan made
+against a state that has since moved to be rejected. `nr` and `dh_r` cannot express that on
+their own, because consuming a cached skipped key changes neither; a counter that advances on
+every commit can.
+
+The two differ in whether they survive a restart, and the difference is not arbitrary.
+
+- The **insertion order MUST be persisted.** It is the only thing that distinguishes which
+  cached key is oldest, and §6.3 makes age the eviction rule. A restore that dropped the order
+  would keep every key and silently change which one is discarded first, which is a behaviour
+  change no test of the sealed bytes would catch.
+- The **receive generation MUST NOT be persisted.** A pending receive plan cannot outlive the
+  process that derived it, so after a restart no plan exists that the counter could invalidate.
+  A restored session may resume with the counter at any value; implementations should use zero.
 
 `skipped` is specified by **behaviour**, not by container. An implementation MUST:
 
@@ -483,10 +493,21 @@ and keeps the two in lockstep; any other structure that meets all three requirem
 equally conformant.
 
 Persisted state is sealed with AES-256-GCM under a key derived from the application's
-storage secret, and the AAD binds the version, the full `dh_s_pub` and a monotonically
-increasing `state_epoch`. Loading a state whose `state_epoch` is not greater than the
-last accepted one MUST be rejected — this is the rollback defence, and unlike the legacy
-`import_state` it is a protocol rule rather than caller discipline.
+storage secret. The AAD binds the version, the full `dh_s_pub` and a monotonically
+increasing `state_epoch`.
+
+`state_epoch` is **not a field of the session.** No type in §7 carries one, and it would be
+meaningless to the ratchet, which has no notion of a storage timeline. It belongs to the
+persistence layer and is supplied by the caller on both export and import, exactly as
+`DualSlotContainer` owns its own generation counter. Its only purpose is to order sealed
+states against one another across restarts.
+
+Loading a state whose `state_epoch` is not greater than the last accepted one MUST be
+rejected. That floor is an **explicit import parameter**, never a value discovered from the
+blob: the anchor that makes the comparison monotonic has to survive outside the sealed data,
+or an attacker replaying an old blob also replays the only counter that could have caught it.
+This is the discipline the legacy `import_state_monotonic` established the hard way, promoted
+here from caller discipline to protocol rule.
 
 ### 7.1 Receiving MUST NOT advance the state before authentication
 
