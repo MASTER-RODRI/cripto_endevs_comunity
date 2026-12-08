@@ -1009,6 +1009,12 @@ impl SessionState {
     }
 }
 
+/// Identity of a cached skipped message key: the peer ratchet public key and its `n` (§6.3, §7).
+///
+/// Named only so the field below says what it holds instead of nesting a tuple inside a tuple. The
+/// type, the encoding of §7 and the insertion order are unchanged.
+pub(crate) type SkippedKey = ([u8; 32], u32);
+
 /// Everything [`SessionState`] owns, as plain bytes, for the sealed codec of §7.
 ///
 /// Crate-private on purpose. This is the only way the persistence layer can see the root key,
@@ -1032,7 +1038,7 @@ pub(crate) struct RawSessionState {
     pub(crate) nr: u32,
     pub(crate) pn: u32,
     /// Cached message keys, in the order they were cached (§6.3, §7).
-    pub(crate) skipped: Vec<(([u8; 32], u32), [u8; 32])>,
+    pub(crate) skipped: Vec<(SkippedKey, [u8; 32])>,
 }
 
 /// The persistence seam of §7: the state as bytes, and a state rebuilt from bytes.

@@ -498,7 +498,7 @@ fn every_truncation_is_rejected_without_panicking() {
                 Err(HandshakeError::InvalidMessageLength { actual }) => {
                     assert_eq!(Some(actual), expected, "truncation to {len} bytes")
                 }
-                Err(HandshakeError::UnsupportedFlags(flags)) if flags == 1 => {
+                Err(HandshakeError::UnsupportedFlags(1)) => {
                     assert_eq!(expected, None, "truncation to {len} bytes")
                 }
                 other => panic!("truncation to {len} bytes was not rejected: {other:?}"),

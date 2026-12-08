@@ -694,7 +694,7 @@ fn parse_field(value: &json::Value, fixtures: &[(String, Field)]) -> Result<Fiel
 // ---------------------------------------------------------------------------------------
 
 fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return Err("odd number of hex digits".to_owned());
     }
     let digits = text.as_bytes();
@@ -2001,10 +2001,18 @@ fn responder_after_skipping_message_one() -> SessionState {
 #[cfg(not(feature = "test-vectors"))]
 #[test]
 fn without_the_seam_the_cached_key_has_one_path() {
-    assert!(
-        !cfg!(feature = "test-vectors"),
-        "this test describes the build without the deterministic seam"
-    );
+    // The `cfg` above already excludes the `test-vectors` build, so in this compilation the
+    // condition is a compile-time constant. It stays a guard — the point is to be loud if that
+    // gate is ever flipped — but it is asserted in a `const` block, so flipping the gate becomes
+    // a build failure in the `test-vectors` configuration instead of a runtime assertion that no
+    // longer asks anything. Nothing is weakened: the same condition is still checked, only the
+    // phase moved from "when the test runs" to "when it compiles".
+    const {
+        assert!(
+            !cfg!(feature = "test-vectors"),
+            "this test describes the build without the deterministic seam"
+        )
+    };
     let data = load();
     let vector = data.vector("b-receives-message-1");
     let header = Header::from_bytes(&vector.bytes("header")).expect("header");
