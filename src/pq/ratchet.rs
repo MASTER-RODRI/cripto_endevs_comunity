@@ -69,6 +69,7 @@ use super::X25519_KEY_BYTES;
 use super::handshake::SessionSecrets;
 use super::identity::X25519SecretKey;
 use super::labels;
+use super::state::StateError;
 
 /// Wire version byte of the v4 header (§4).
 pub const WIRE_VERSION_V4: u8 = 4;
@@ -893,6 +894,123 @@ impl SessionState {
             }),
             added,
             expected_generation: self.generation,
+        })
+    }
+}
+
+/// Everything [`SessionState`] owns, as plain bytes, for the sealed codec of §7.
+///
+/// Crate-private on purpose. This is the only way the persistence layer can see the root key,
+/// the chain keys and the cached skipped keys of §7, and it must never become a public way to
+/// read them: `docs/PROTOCOL.md` §7 owns the field list, and [`super::state`] owns the encoding.
+///
+/// `skipped` is in **insertion order**, because §6.3 makes age the eviction rule. A restore that
+/// lost that order would keep every key and silently change which one is discarded first.
+///
+/// The receive generation of §7.1 is deliberately absent: §7 requires it not to be persisted,
+/// so [`SessionState::from_raw`] starts a restored state at zero.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub(crate) struct RawSessionState {
+    pub(crate) rk: [u8; 32],
+    pub(crate) cks: Option<[u8; 32]>,
+    pub(crate) ckr: Option<[u8; 32]>,
+    pub(crate) dh_s_sk: [u8; 32],
+    pub(crate) dh_s_pub: [u8; 32],
+    pub(crate) dh_r: Option<[u8; 32]>,
+    pub(crate) ns: u32,
+    pub(crate) nr: u32,
+    pub(crate) pn: u32,
+    /// Cached message keys, in the order they were cached (§6.3, §7).
+    pub(crate) skipped: Vec<(([u8; 32], u32), [u8; 32])>,
+}
+
+/// The persistence seam of §7: the state as bytes, and a state rebuilt from bytes.
+///
+/// Neither function is public. The whole point of §7's sealing is that the only way out of a
+/// session is ciphertext under a key the application owns, and the only way in is a state the
+/// AEAD of §7 authenticated.
+impl SessionState {
+    /// Every secret and counter of §7, with `skipped` in insertion order.
+    pub(crate) fn to_raw(&self) -> RawSessionState {
+        let mut skipped = Vec::with_capacity(self.skipped.order.len());
+        // Walking `order` rather than `entries` is what preserves insertion order: the map is for
+        // lookup, the queue is for age (§6.3).
+        for id in &self.skipped.order {
+            if let Some(key) = self.skipped.entries.get(id) {
+                skipped.push((*id, **key));
+            }
+        }
+
+        let mut dh_s_sk = self.dh_s_sk.to_bytes();
+        let raw = RawSessionState {
+            rk: self.rk,
+            cks: self.cks,
+            ckr: self.ckr,
+            dh_s_sk,
+            dh_s_pub: self.dh_s_pub,
+            dh_r: self.dh_r,
+            ns: self.ns,
+            nr: self.nr,
+            pn: self.pn,
+            skipped,
+        };
+        dh_s_sk.zeroize();
+        raw
+    }
+
+    /// Rebuilds a state from [`RawSessionState`], rejecting anything a session cannot hold.
+    ///
+    /// The checks are the ones §7's cache and key pair invariants require, and each is a typed
+    /// error rather than a silent repair: a caller that persisted a state it cannot restore must
+    /// find out from the import, not from a session that later fails to send.
+    ///
+    /// The receive generation starts at zero (§7): a [`PendingReceive`] cannot outlive the
+    /// process that derived it, so no plan exists that a restored counter could invalidate.
+    pub(crate) fn from_raw(raw: RawSessionState) -> Result<Self, StateError> {
+        // §6.3's bound is enforced by `SkippedKeys::insert` through eviction, but a restore must
+        // not silently discard keys the caller persisted: an over-full cache is a typed error.
+        if raw.skipped.len() > MAX_SKIPPED_KEYS {
+            return Err(StateError::TooManySkippedKeys {
+                count: raw.skipped.len(),
+                max: MAX_SKIPPED_KEYS,
+            });
+        }
+
+        let dh_s_sk = X25519SecretKey::from(raw.dh_s_sk);
+        // §7 stores the public half beside the secret. A pair that does not match would send
+        // headers the peer ratchets against a key this session does not hold, so it is refused
+        // here instead of desynchronising the session later.
+        if dh_s_sk.public_bytes() != raw.dh_s_pub {
+            return Err(StateError::PublicKeyMismatch);
+        }
+
+        // Built through the same `insert` path a live session uses, so the 2000-entry bound and
+        // the `entries`/`order` lockstep stay owned by `SkippedKeys` instead of being re-derived
+        // here. Iteration is by reference so `raw` keeps its buffer and zeroizes it on every
+        // return path below, including the duplicate.
+        let mut skipped = SkippedKeys::new();
+        for &(id, key) in &raw.skipped {
+            if skipped.get(&id).is_some() {
+                return Err(StateError::DuplicateSkippedKey {
+                    dh_pub: id.0,
+                    n: id.1,
+                });
+            }
+            skipped.insert(id, Zeroizing::new(key));
+        }
+
+        Ok(Self {
+            rk: raw.rk,
+            cks: raw.cks,
+            ckr: raw.ckr,
+            dh_s_sk,
+            dh_s_pub: raw.dh_s_pub,
+            dh_r: raw.dh_r,
+            ns: raw.ns,
+            nr: raw.nr,
+            pn: raw.pn,
+            skipped,
+            generation: 0,
         })
     }
 }

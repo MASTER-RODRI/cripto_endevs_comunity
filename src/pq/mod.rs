@@ -6,7 +6,8 @@
 //! Ed25519-signed prekeys and a single-use one-time-prekey store — and §5, the initial
 //! handshake that turns a prekey bundle into a session root key, in [`handshake`]. The Double
 //! Ratchet of §6, the [`SessionState`] of §7 and the fixed 42-byte v4 header of §4 live in
-//! [`ratchet`]. The wire codec of §4 lives in [`packet`]: [`seal`] frames a message key into a
+//! [`ratchet`], and §7's sealed persistence of that state — AES-256-GCM under the application's
+//! storage key, with the `state_epoch` rollback rule bound into the AAD — lives in [`state`]. The wire codec of §4 lives in [`packet`]: [`seal`] frames a message key into a
 //! packet (`header ‖ ciphertext ‖ tag`) under the `"CN4:ad" ‖ header ‖ user_aad` associated
 //! data of §4, and [`open`] parses, derives, authenticates and only then commits, so receiving
 //! is two phase end to end as §7.1 requires.
@@ -32,6 +33,7 @@ pub mod identity;
 pub mod packet;
 pub mod prekey;
 pub mod ratchet;
+pub mod state;
 
 pub use error::Error;
 pub use handshake::{
@@ -50,6 +52,10 @@ pub use prekey::{
 pub use ratchet::{
     HEADER_BYTES, HEADER_FLAG_USER_AAD, Header, MAX_SKIP, MAX_SKIPPED_KEYS, MESSAGE_KEY_BYTES,
     MESSAGE_NONCE_BYTES, MessageKeys, PendingReceive, RatchetError, SessionState, WIRE_VERSION_V4,
+};
+pub use state::{
+    MAX_SEALED_STATE_BYTES, MIN_SEALED_STATE_BYTES, SEALED_STATE_NONCE_BYTES, STATE_MAGIC,
+    STATE_VERSION_V1, StateError,
 };
 
 /// X25519 key size (RFC 7748): identical for the secret and the public key.
