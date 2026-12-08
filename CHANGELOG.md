@@ -34,8 +34,20 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   under a caller-supplied 32-byte wrap key. Imported states cannot send until
   explicitly acknowledged and wrong wrap keys or contexts fail with
   `Error::Autenticacion`.
+- **Post-quantum Double Ratchet module (`pq`, enabled by default).** A self-contained
+  end-to-end protocol, separate from `CryptoNugget` and from every `Mode` variant:
+  hybrid **PQXDH** session establishment (four X25519 Diffie-Hellman operations mixed with
+  an ML-KEM-768 encapsulation), a Double Ratchet with separate send/receive chains and a
+  bounded skipped-message-key cache, wire format **v4** with a fixed 42-byte header, and
+  sealed ratchet-state persistence with a caller-supplied rollback floor. Normative
+  reference: [`docs/PROTOCOL.md`](./docs/PROTOCOL.md).
+- **Two-phase receive in `pq`.** `SessionState::receive` derives and authenticates without
+  mutating the session and `commit` applies the result, so a rejected packet or a stale
+  plan leaves every counter untouched. The v4 packet decoder parses, derives,
+  authenticates and only then commits.
 - **Migration guide.** See [`MIGRATION-0.3.md`](./MIGRATION-0.3.md) for the
-  v1→v2 packet transition and AAD adoption rules.
+  v1→v2 packet transition, the AAD adoption rules, the three 0.2.x security fixes that need
+  action, the snapshot v3 rule and the `pq` module's actual guarantees.
 
 ### Fixed
 
@@ -87,8 +99,17 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   The same sequence deadlocks on 0.2.x, so this is not a regression, and it is
   not fixed in the legacy mode. The v4 ratchet specified in
   [`docs/PROTOCOL.md`](./docs/PROTOCOL.md) replaces that mode and makes a
-  rollback a protocol violation instead of caller discipline; it is not
-  implemented in this release.
+  rollback a protocol violation instead of caller discipline. It ships in this
+  release behind the default `pq` feature, but it is **not** reachable through
+  `Mode`, so migrating to it is a source change, not a configuration change.
+- **The v4 ratchet is X25519 only.** ML-KEM protects session establishment;
+  an adversary who records traffic now and later runs a quantum computer breaks
+  keys derived from ratchet steps but not the hybrid session key. A
+  post-compromise healing claim would also be too strong: it completes over one
+  full round trip, directionally, as §8 of the protocol states.
+- **Interoperability vectors for wire v4 are not published yet.** `docs/PROTOCOL.md`
+  §10 says so explicitly: a second implementation cannot claim conformance until
+  they exist.
 - **Snapshots and the dual-slot container are not rollback-proof against
   storage-level attacks.** Replacing the whole container with an older file,
   corrupting the newest slot's 8-byte generation prefix, or deleting the newest

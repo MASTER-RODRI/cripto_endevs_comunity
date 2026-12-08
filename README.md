@@ -72,10 +72,12 @@ Requirements:
 - Rust **1.95+** stable (`Cargo.toml` sets `rust-version = "1.95"`; the edition is 2024).
 - Standard library (`std`). This crate is **not** `no_std`-compatible.
 - One feature flag, `pq`, enabled by default; `--no-default-features` builds without it.
-  The modes documented below do not depend on either configuration. `pq` currently
-  exposes only the post-quantum identity/prekey layer — no session mode uses it yet,
-  and its `ml-kem` dependency has never been independently audited (see
-  [Limitations](#limitations--non-goals)).
+  The modes documented below do not depend on either configuration. `pq` exposes a
+  **self-contained** post-quantum Double Ratchet — identity and prekeys, the PQXDH
+  handshake, the ratchet, wire v4 and sealed session state — specified in
+  [`docs/PROTOCOL.md`](./docs/PROTOCOL.md) and reachable only through its own API, not
+  through any `Mode` variant. Its `ml-kem` dependency has never been independently
+  audited (see [Limitations](#limitations--non-goals)).
 
 ---
 
