@@ -1,11 +1,14 @@
 # CryptoNugget
 
+[![CI](https://github.com/MASTER-RODRI/cripto_endevs_comunity/actions/workflows/ci.yml/badge.svg)](https://github.com/MASTER-RODRI/cripto_endevs_comunity/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
-[![Crates.io](https://img.shields.io/crates/v/cripto_endevs_comunity)](https://crates.io/crates/cripto_endevs_comunity)
+[![Crates.io](https://img.shields.io/crates/v/cripto_endevs_comunity?label=crates.io%20published)](https://crates.io/crates/cripto_endevs_comunity)
 
 > A small **two-party authenticated channel** in Rust. AES-256-GCM, HKDF-SHA-256, one symmetric HKDF chain per direction, zeroized state, no `unsafe` outside the FFI layer — plus an optional, self-contained **post-quantum Double Ratchet** (`pq`, on by default) in its own API.
 
 **Use it when** you have two participants, a way to share a 32-byte secret over a separate secure channel, and you need an authenticated, ordered, replay-resistant message stream — or when you need PQXDH key exchange, forward secrecy and post-compromise security, and can publish a signed prekey bundle: that is the `pq` module, and it needs no shared secret at all.
+
+If post-compromise security is why you are here, read its limit before you rely on it: `pq` heals **one direction at a time, and only after one full round trip**, and that healing is against a *classical* attacker only — a captured session state plus a quantum computer follows every later X25519 ratchet step indefinitely. `docs/PROTOCOL.md` §8 measures the first limit and §9 states the second. It is not instant and it is not quantum-proof.
 
 **Don't use it when** you need group messaging, multi-device sync, a prekey server, or identity verification out of the box. The legacy `Mode` channels also give you no key exchange, no post-compromise security and no out-of-order delivery; the `pq` module gives you the first two but is still not a prekey server and does not verify identities for you. See [Limitations](#limitations--non-goals).
 
@@ -62,16 +65,38 @@ cargo run --example demo
 
 ## Install
 
+> **The post-quantum `pq` module is not in the published crate.** crates.io has up to **0.2.1**,
+> which is the symmetric-only library — AES-256-GCM over one HKDF chain per direction. The Double
+> Ratchet, the PQXDH handshake, wire v4 and sealed ratchet state documented below exist only on
+> this branch, unreleased. **If post-quantum encryption is why you are here, you need the git
+> dependency, not the crates.io one.**
+
+`0.3.0` is not published yet, and the crates.io badge at the top of this file reports what *is*
+published (0.2.1) — it reads the registry, not this README. From crates.io, that symmetric library:
+
 ```toml
 [dependencies]
-cripto_endevs_comunity = "0.3.0"
+cripto_endevs_comunity = "0.2"
+```
+
+For the 0.3.0 API documented below, use this repository (the `feat/pq-double-ratchet` branch at the
+time of writing; pin the commit you tested against). The wire format and several APIs changed in
+0.3.0, so read [`MIGRATION-0.3.md`](./MIGRATION-0.3.md) first.
+
+```toml
+[dependencies]
+cripto_endevs_comunity = { git = "https://github.com/MASTER-RODRI/cripto_endevs_comunity", branch = "feat/pq-double-ratchet" }
 ```
 
 Requirements:
 
 - Rust **1.95+** stable (`Cargo.toml` sets `rust-version = "1.95"`; the edition is 2024).
 - Standard library (`std`). This crate is **not** `no_std`-compatible.
-- One feature flag, `pq`, enabled by default; `--no-default-features` builds without it.
+- Two feature flags. `pq` is enabled by default and `--no-default-features` builds without it.
+  `test-vectors` is conformance-only: it compiles deterministic twins of the RNG paths so the
+  published vectors can pin bytes this crate would otherwise draw from the operating system, and
+  enabling it outside a debug build is a hard `compile_error!`. Never enable it in an
+  application.
   The modes documented below do not depend on either configuration. `pq` exposes a
   **self-contained** post-quantum Double Ratchet — identity and prekeys, the PQXDH
   handshake, the ratchet, wire v4 and sealed session state — specified in
@@ -296,8 +321,8 @@ See [`SECURITY.md`](./SECURITY.md) for the full version. Summary:
 | Threat                            | Mitigated? |
 |-----------------------------------|------------|
 | Passive eavesdropping             | Yes — AES-256-GCM |
-| Tampering with payload or header  | Yes — AEAD + AAD over `version || flags || sequence` |
-| Replay of a delivered packet      | Yes — RX key rotates after success |
+| Tampering with payload or header  | Yes — AEAD + AAD over `version`, `flags` and `sequence` |
+| Replay of a delivered packet, ordered and replay-window channels | Yes — the RX key rotates after success. `StatelessEnvelope` keeps no channel state, so it tracks no replay: store packet IDs yourself. |
 | Wrong role / wrong context        | Yes — different derived keys |
 | Master seed leakage               | **No — full break.** Seed = root authority. |
 | Post-compromise security          | **No** — a leaked chain key yields every later key in that direction. |
@@ -360,9 +385,9 @@ If you need any of the above, pair this with a real protocol or pick a different
 
 ## Performance & reliability
 
-- Pure Rust dependencies: `aes-gcm`, `hkdf`, `sha2`, `zeroize`, `base64`. With the default
-  `pq` feature, `x25519-dalek`, `ed25519-dalek` and `ml-kem` are compiled in as well (see
-  [Limitations](#limitations--non-goals) for the audit status of `ml-kem`).
+- Pure Rust dependencies: `aes-gcm`, `hkdf`, `hmac`, `sha2`, `zeroize`, `base64`. With the
+  default `pq` feature, `x25519-dalek`, `ed25519-dalek`, `ml-kem` and `getrandom` are compiled in
+  as well (see [Limitations](#limitations--non-goals) for the audit status of `ml-kem`).
 - `#![deny(unsafe_code)]` on the library core; all `unsafe` is confined to `src/ffi.rs`, the C ABI, which opts out and dereferences caller-supplied raw pointers.
 - Per-message overhead: 1 HKDF expand + 1 AES-GCM call + 1 base64 encode/decode + 1 small `Vec` allocation.
 - Wire-v2 overhead per packet: 22 bytes header + 16 bytes tag = **38 bytes**, plus base64 expansion (~33%). Legacy inbound v1 has a 21-byte header.
@@ -385,16 +410,48 @@ Reliability properties:
   persistence, and regression suites for the nonce-reuse, snapshot-epoch, dual-slot and
   self-origin fixes.
 - Adversarial coverage includes: per-field tampering (version, flags/sequence, nonce, tag), replay, future packets, role confusion, context isolation, binary and empty payloads, AAD mismatch, v1 inbound compatibility, typed packet codecs, and `Debug` redaction.
-- No CI workflow is configured in this repository (there is no `.github/workflows/`);
-  every command below is run by hand. Nothing about test or lint status on anyone else's
-  machine can be inferred from a badge.
+- **CI is configured, and this is exactly what it runs.** Every push and pull request runs
+  [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) — workflow name `CI`, which is what the
+  badge at the top of this file reports. Seven jobs, each enforcing one claim in this README:
+  - `fmt` — `cargo fmt --all -- --check`.
+  - `clippy` — `cargo clippy --all-targets --all-features --locked -- -D warnings` **and**
+    `cargo clippy --all-targets --no-default-features --locked -- -D warnings`, on
+    `ubuntu-latest` and `windows-latest`.
+  - `test` — `cargo test --locked`, `cargo test --locked --features test-vectors` and
+    `cargo test --locked --no-default-features`, each on both operating systems, with
+    `fail-fast: false` so one failing configuration cannot cancel the other two.
+  - `msrv` — `cargo check --all-targets --locked` on the compiler `Cargo.toml` advertises
+    (`rust-version = "1.95"`, edition 2024), while every other job tracks current stable.
+  - `vectors` — `cargo run --features test-vectors --example vectors --locked -- --check`, so the
+    published conformance vectors of `docs/PROTOCOL.md` §10 cannot drift from the implementation —
+    including a byte-level difference that a vector still parses and verifies despite.
+  - `release-guard` — asserts that `cargo build --release --lib --features test-vectors --locked`
+    **fails** with the decision-D8 `compile_error!`, and that `cargo build --release --lib
+    --locked` succeeds. The refusal is checked by its message as well as its exit code, so a build
+    that fails for an unrelated reason cannot pass the guard.
+  - `doc` — `cargo doc --no-deps --locked`, with the three pre-existing rustdoc warnings tolerated
+    by lint name (`rustdoc::private_intra_doc_links`, `rustdoc::bare_urls`) and every other rustdoc
+    warning denied.
+  - Every cargo command passes `--locked`, so a stale or hand-edited `Cargo.lock` fails the run
+    instead of silently resolving newer dependencies than the ones anyone tested. `cargo fmt` is
+    the single exception: cargo-fmt rejects the flag and reads no lockfile.
+- **Fuzzing is not in CI, and is still run by hand.** The nine `cargo-fuzz` targets in `fuzz/`
+  cannot be built on the Windows host this project is developed on — the MSVC toolset here has no
+  `clang_rt.asan*` runtime for libFuzzer — so the deterministic mutation sweep described under
+  [Fuzzing](#fuzzing) is run by hand. A Linux runner could run the real campaign; this workflow
+  does not yet, and does not pretend to.
 
-Run locally:
+Run locally — the same commands, one at a time:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-features
+cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo clippy --all-targets --no-default-features --locked -- -D warnings
+cargo test --locked                           # default features
+cargo test --locked --features test-vectors   # every vector group, sending half included
+cargo test --locked --no-default-features     # no PQ code at all
+cargo run --features test-vectors --example vectors --locked -- --check
+cargo doc --no-deps --locked                  # 3 pre-existing warnings; CI tolerates them by lint name
 ```
 
 ---
@@ -428,9 +485,11 @@ Two honest limits, both documented in `fuzz/README.md`:
   targets are ordinary `cargo-fuzz` targets and run unchanged on a host where sanitizer
   coverage works; nothing in `fuzz/` is host-specific.
 - **What did run is a deterministic mutation sweep, not coverage-guided fuzzing.** It executed
-  681,188,603 inputs across the nine targets with **zero panics, aborts or hangs**, and reached
-  every named rejection path of each parser. A campaign that finds nothing is evidence, not a
-  proof, and it says nothing about what a coverage-guided search would have found.
+  681,188,603 **deterministically generated** inputs across the nine targets with **zero panics,
+  aborts or hangs**, and its generator emits each parser's named rejection path on purpose. Read
+  that number as what it is: how many inputs a mutation engine can produce, not how much of the
+  code a coverage-guided search would have reached. It is a lower bound on robustness, never a
+  coverage claim; a campaign that finds nothing is evidence, not proof.
 
 ---
 
@@ -484,17 +543,21 @@ text transports.
 
 Dual-licensed under either of:
 
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([`LICENSE-MIT`](LICENSE-MIT))
+- Apache License, Version 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE))
 
-at your option.
+at your option. Both texts ship in this repository, unmodified — `LICENSE-MIT` carries
+`Copyright (c) 2026 ENRODMONTPAR` and `LICENSE-APACHE` is the Apache text as published at
+<https://www.apache.org/licenses/LICENSE-2.0.txt>. `Cargo.toml` declares
+`license = "MIT OR Apache-2.0"`.
 
 ## Author
 
 * **Desarrollador:** ENRODMONTPAR
 * **GitHub C#:** [@MASTER-RODRI](https://github.com/MASTER-RODRI/cripto_endevs_comunity_C-)
 * **GitHub RUST:** [@MASTER-RODRI](https://github.com/MASTER-RODRI/cripto_endevs_comunity)
-* **Crates.io:** [@MASTER-RODRI](https://crates.io/crates/cripto_endevs_comunity)
-* **nugget.org:** [@ENRODMONTPAR](https://www.nuget.org/packages/cripto_endevs_comunity)
+* **Crates.io:** [cripto_endevs_comunity](https://crates.io/crates/cripto_endevs_comunity)
+* **nuget.org:** [@ENRODMONTPAR](https://www.nuget.org/packages/cripto_endevs_comunity)
 * **npmjs.com:** [@ENRODMONTPAR](https://www.npmjs.com/package/cripto_endevs_comunity)
+
 **ENRODMONTPAR** — [@MASTER-RODRI](https://github.com/MASTER-RODRI)

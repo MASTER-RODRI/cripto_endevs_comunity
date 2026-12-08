@@ -10,6 +10,11 @@ replaced, not migrated.
 
 Normative protocol reference for the new module: [`docs/PROTOCOL.md`](./docs/PROTOCOL.md).
 
+**0.3.0 is not published on crates.io yet** — the registry has up to `0.2.1`, which is the
+symmetric-only library without the `pq` module. Until 0.3.0 is released, this guide describes code
+you get from the repository, not from `cargo add`. See the install section of
+[`README.md`](./README.md#install) for both dependency lines.
+
 ---
 
 ## 1. Security fixes that apply regardless of your API usage

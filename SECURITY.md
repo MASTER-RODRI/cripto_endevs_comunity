@@ -101,7 +101,17 @@ material encrypted with AES-256-GCM. Treat them as sensitive encrypted backups:
 
 ## Supported Versions
 
-Only the latest published `0.3.x` release receives security fixes. The crate is pre-1.0 and the wire format may evolve in future minor versions. The on-the-wire `version` byte is reserved for explicit format migrations.
+Only the latest published release receives security fixes. **As of this branch, crates.io publishes
+up to `0.2.1`; the `0.3.0` this repository documents has not been published yet**, so until it is
+released, 0.3.0 reaches anyone only through the repository. The crate is pre-1.0 and the wire
+format may evolve in future minor versions. The on-the-wire `version` byte is reserved for
+explicit format migrations.
+
+**The published `0.2.1` does not contain the post-quantum `pq` module at all** — no PQXDH, no
+Double Ratchet, no wire v4, no sealed ratchet state. Installing `cripto_endevs_comunity = "0.2"`
+from crates.io gets the symmetric library described in the first half of this policy, whose entire
+security boundary is the secrecy of `MasterSeed`. Everything this document says about `pq` applies
+to the unreleased 0.3.0 branch only.
 
 ## Cryptographic Inventory
 
@@ -110,7 +120,7 @@ Only the latest published `0.3.x` release receives security fixes. The crate is 
 | AES-256-GCM           | Authenticated encryption of payloads        | `aes-gcm 0.10`                         |
 | HKDF-SHA-256          | Key derivation and every chain step         | `hkdf 0.12`                            |
 | SHA-256               | KDF hash, snapshot and WAL digests          | `sha2 0.10`                            |
-| OS CSPRNG             | Seeds, nonces, KEM encapsulation seeds      | `getrandom` (via `aes-gcm`'s `OsRng`)  |
+| OS CSPRNG             | Seeds, nonces, `pq` key material and ML-KEM encapsulation seeds | `aes-gcm`'s `OsRng` for `MasterSeed` and every packet nonce; `getrandom 0.4` **directly** (a separate dependency, `pq` feature) for X25519/Ed25519 key generation and the ML-KEM encapsulation seed (`src/pq/identity.rs`, `src/pq/handshake.rs`) |
 | `zeroize`             | Wipe key material on mutate / drop          | `zeroize 1.8`                          |
 | X25519                | `pq`: identity, prekeys, every DH step      | `x25519-dalek 3` (`pq` feature)        |
 | Ed25519               | `pq`: signed prekeys, handshake transcript  | `ed25519-dalek 3` (`pq` feature)       |

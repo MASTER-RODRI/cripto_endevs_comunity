@@ -6,7 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 
-## [0.3.0] - 2026-12-08
+## [0.3.0] - unreleased
+
+Not tagged and not published on crates.io: the registry's newest version is `0.2.1`, which does not
+contain the `pq` module. This section becomes a release section when the version is tagged, and the
+date goes in then — a heading that carries a date while the version is unreachable is a claim about
+a release that has not happened.
 
 ### Changed
 
@@ -178,11 +183,27 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   **No sanitizer run happened**: `cargo +nightly fuzz build` cannot link on
   `x86_64-pc-windows-msvc` with the MSVC toolset installed (no `clang_rt.asan*` runtime), and
   every coverage-instrumented variant either crashes rustc's LLVM or dies at startup.
-  What did run is a deterministic mutation sweep: 681,188,603 inputs across the nine targets,
-  **zero panics, aborts or hangs**, reaching every named rejection path of each parser. A
-  campaign that finds nothing is evidence, not proof, and it says nothing about what a
-  coverage-guided search would have found. `fuzz/README.md` records the six exact host
-  failures and the per-target numbers.
+  What did run is a deterministic mutation sweep: 681,188,603 **deterministically generated**
+  inputs across the nine targets, **zero panics, aborts or hangs**, with the generator emitting each
+  parser's named rejection path on purpose. That number is how many inputs the mutation engine
+  produced; it is not a coverage measurement, and it says nothing about what a coverage-guided
+  search would have reached. `fuzz/README.md` records the six exact host failures and the
+  per-target numbers.
+- **Continuous integration.** `.github/workflows/ci.yml` runs, on every push and pull request:
+  `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings` in both feature
+  configurations on Ubuntu and Windows; the three test configurations on both operating systems
+  with `fail-fast: false`; `cargo check --all-targets` on the pinned MSRV of 1.95.0; the published
+  vector file's `--check`; a release guard that asserts `cargo build --release --lib --features
+  test-vectors` fails with the D8 `compile_error!` while `cargo build --release --lib` succeeds;
+  and `cargo doc --no-deps`. Every cargo command passes `--locked` except `cargo fmt`, which has no
+  lockfile to read and rejects the flag. **Constraints this CI still does not enforce**: no
+  coverage-guided fuzz campaign, no `cargo audit`, no macOS leg, no MSRV cross-check of the test
+  suite itself (it is `cargo check`).
+- **The licence texts now ship.** `LICENSE-MIT` (`Copyright (c) 2026 ENRODMONTPAR`) and
+  `LICENSE-APACHE` (the Apache-2.0 text as published by the ASF) are now in the repository root.
+  `Cargo.toml` has declared `license = "MIT OR Apache-2.0"` since before 0.1.0 and this repository
+  shipped neither text until now, which for a crate that is already published is a packaging
+  defect, not a tidiness one.
 
 ## [0.2.0] - 2026-05-14
 
@@ -228,6 +249,13 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 - CI runs `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo test` on
   Linux/macOS/Windows. `cargo audit` runs on every push, every PR, and on a
   weekly schedule to catch newly disclosed advisories between releases.
+
+  > **Correction (recorded when 0.3.0 was prepared): this was not true.** No workflow existed
+  > in this repository before 0.3.0 added `.github/workflows/ci.yml`, so no CI ran `cargo fmt`,
+  > `cargo clippy`, `cargo test` or `cargo audit` on any platform between 0.2.0 and that
+  > commit. The entry above is kept as written, with the correction attached, because a
+  > changelog that quietly edits its own history is worth less than one that admits it.
+  > 0.3.0's workflow still does **not** run `cargo audit`.
 - README updated with the explicit MSRV (Rust 1.85+), the explicit `std`
   requirement (the crate is **not** `no_std`-compatible), the binary payload
   API, and the `0.2.0` install snippet.
