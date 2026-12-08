@@ -6,12 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 
-## [0.3.0] - unreleased
+## [0.3.1] - 2026-12-08
 
-Not tagged and not published on crates.io: the registry's newest version is `0.2.1`, which does not
-contain the `pq` module. This section becomes a release section when the version is tagged, and the
-date goes in then — a heading that carries a date while the version is unreachable is a claim about
-a release that has not happened.
+Documentation only. No code, no API and no wire format changed; the crate is byte-identical to
+`0.3.0` except in what the README says.
+
+`0.3.0` published with an `## Install` section that said the `pq` module *was not* in the published
+crate, because it was written when only `0.2.1` existed. The moment `0.3.0` went up, the front page
+of both the repository and crates.io told a visitor to go and find a git branch instead of the
+version they had just downloaded. crates.io renders the README from the published tarball, so the
+only way to correct that page was a release that changes nothing else.
+
+### Fixed
+
+- **README `## Install` now matches the registry**: `0.3` from crates.io contains the whole `pq`
+  module, and the git-dependency detour is gone.
+- A **`pq` quickstart** (`examples/pq_quickstart.rs`, quoted verbatim in the README) so the headline
+  feature has a runnable entry point instead of only a specification: fixed-seed identities, a real
+  `PreKeyBundle` bytes round trip, the PQXDH handshake, one message each way, a two-phase receive
+  proof, and a sealed session surviving at 250 bytes. `cargo run --example pq_quickstart` exits 0.
+- Four `pq` types in the API table (`Identity`, `PreKeyBundle`, `InitialMessage`, `SessionState`).
+
+## [0.3.0] - 2026-12-08
 
 ### Changed
 

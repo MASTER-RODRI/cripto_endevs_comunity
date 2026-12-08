@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "cripto_endevs_comunity"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes-gcm",
  "base64",

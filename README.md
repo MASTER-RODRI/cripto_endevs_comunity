@@ -17,6 +17,7 @@ If post-compromise security is why you are here, read its limit before you rely 
 ## Table of contents
 
 - [Quickstart](#quickstart)
+- [Post-quantum quickstart (`pq`)](#post-quantum-quickstart-pq)
 - [Install](#install)
 - [API at a glance](#api-at-a-glance)
 - [Security model](#security-model)
@@ -63,30 +64,106 @@ cargo run --example demo
 
 ---
 
+## Post-quantum quickstart (`pq`)
+
+The `pq` module needs **no shared secret**: the two sides run the PQXDH handshake of
+[`docs/PROTOCOL.md`](./docs/PROTOCOL.md) §5, which mixes three X25519 Diffie-Hellman outputs
+(four with a one-time prekey) with an ML-KEM-768 encapsulation into one hybrid session key, so
+recovering it needs a break of both. On top of that key the Double Ratchet of §6 gives a fresh
+key per message, forward secrecy, and post-compromise security — with the honest limit the
+README states at the top and §8–§9 measure: healing runs **one direction at a time and takes a
+full round trip**, and it is against a classical attacker only. A session survives a restart as
+AES-256-GCM sealed state under a wrap key you supply (§7).
+
+This is `examples/pq_quickstart.rs`; run it with `cargo run --example pq_quickstart`. Every
+line below is from that file, and the indented statements are the body of its `main`:
+
+```rust
+use cripto_endevs_comunity::pq::{
+    HEADER_BYTES, Header, IDENTITY_SEED_BYTES, Identity, PreKeyBundle, SessionState, SignedPreKey,
+    X25519_KEY_BYTES, X25519SecretKey, accept_initial, initial_message, open, seal,
+};
+
+    // 1. Two long-term identities: each is an X25519 key, an ML-KEM-768 key and an Ed25519
+    //    signing key (§3). The fingerprint is what a human compares out of band.
+    let alice_identity = Identity::from_seed(&[0x11; IDENTITY_SEED_BYTES]);
+    let bob_identity = Identity::from_seed(&[0x22; IDENTITY_SEED_BYTES]);
+
+    // 2. Bob publishes a signed prekey: his X25519 prekey, signed by his identity key over
+    //    `spk_id ‖ spk_dh` (§3.1), wrapped in the bundle a server would serve.
+    const SIGNED_PREKEY_ID: u32 = 1;
+    let bob_signed_prekey = X25519SecretKey::generate()?;
+    let signed_prekey = SignedPreKey::sign(
+        &bob_identity,
+        SIGNED_PREKEY_ID,
+        bob_signed_prekey.public_bytes(),
+    );
+    let bundle = PreKeyBundle::new(&bob_identity, &signed_prekey, None)?;
+
+    // 3. The bundle travels to Alice as bytes, and Alice parses them back — the real wire path.
+    //    Parsing verifies `spk_sig`, which proves the prekey belongs to whoever controls
+    //    `ik_sig`; it does *not* authenticate that identity (§3.4). Only the fingerprint does,
+    //    and only when someone actually compares it.
+    let published = bundle.to_bytes();
+    let parsed = PreKeyBundle::from_bytes(&published)?;
+
+    // 4. The §5 PQXDH handshake. The ephemeral key must be fresh for this handshake and never
+    //    reused; `initial_message` mixes three X25519 outputs (four with a one-time prekey) and
+    //    an ML-KEM-768 encapsulation into one hybrid session key.
+    let alice_ephemeral = X25519SecretKey::generate()?;
+    let (message, alice_secrets) = initial_message(&alice_identity, &parsed, &alice_ephemeral)?;
+    let message_bytes = message.to_bytes();
+    let accepted = accept_initial(
+        &bob_identity,
+        SIGNED_PREKEY_ID,
+        &bob_signed_prekey,
+        None,
+        &message_bytes,
+    )?;
+    let bob_secrets = accepted.into_session();
+
+    // 5. The two §7 sessions. `for_responder` takes Bob's *local signed-prekey secret* — the
+    //    secret half of the prekey the handshake was addressed to — not the peer's ratchet key.
+    //    The session secrets carry Bob's own `spk_dh` as the initial ratchet key, so a peer key
+    //    here is rejected rather than silently desynchronising the session (§5.3).
+    let mut alice = SessionState::for_initiator(&alice_secrets)?;
+    let mut bob = SessionState::for_responder(&bob_secrets, &bob_signed_prekey)?;
+
+    // 6. Alice -> Bob. `seal` takes the next message key from the sending chain (§6.2) and
+    //    frames the fixed 42-byte header followed by ciphertext and tag (§4).
+    let packet = seal(&mut alice, b"hello bob, this is post-quantum", b"")?;
+    let opened = open(&mut bob, &packet, b"")?;
+    println!("bob opened: {}", String::from_utf8(opened)?);
+
+    // 7. Bob -> Alice. Bob had no sending chain until he received a message (§5.3), so this is
+    //    his first message, and it carries a fresh ratchet key of his own. Opening it moves
+    //    Alice's ratchet one full step: receiving chain, new local key, new sending chain.
+    let packet = seal(&mut bob, b"hello alice, the handshake completed", b"")?;
+    let opened = open(&mut alice, &packet, b"")?;
+    println!("alice opened: {}", String::from_utf8(opened)?);
+```
+
+The file goes on to the two-phase receive of §7.1 — a damaged copy is refused and every counter
+stays where it was, which is why a forged header cannot desynchronise a session — and to §7
+sealed state under a wrap key. It is **not** in the published crate: `pq` needs the git
+dependency described under [Install](#install).
+
+---
+
 ## Install
 
-> **The post-quantum `pq` module is not in the published crate.** crates.io has up to **0.2.1**,
-> which is the symmetric-only library — AES-256-GCM over one HKDF chain per direction. The Double
-> Ratchet, the PQXDH handshake, wire v4 and sealed ratchet state documented below exist only on
-> this branch, unreleased. **If post-quantum encryption is why you are here, you need the git
-> dependency, not the crates.io one.**
-
-`0.3.0` is not published yet, and the crates.io badge at the top of this file reports what *is*
-published (0.2.1) — it reads the registry, not this README. From crates.io, that symmetric library:
+`0.3.0` is published, and it contains the whole post-quantum `pq` module — the PQXDH handshake,
+the Double Ratchet, wire v4 and sealed ratchet state. The crates.io badge at the top of this file
+reads the registry, so it always reports the newest published version:
 
 ```toml
 [dependencies]
-cripto_endevs_comunity = "0.2"
+cripto_endevs_comunity = "0.3"
 ```
 
-For the 0.3.0 API documented below, use this repository (the `feat/pq-double-ratchet` branch at the
-time of writing; pin the commit you tested against). The wire format and several APIs changed in
-0.3.0, so read [`MIGRATION-0.3.md`](./MIGRATION-0.3.md) first.
-
-```toml
-[dependencies]
-cripto_endevs_comunity = { git = "https://github.com/MASTER-RODRI/cripto_endevs_comunity", branch = "feat/pq-double-ratchet" }
-```
+Coming from `0.2.x`? The wire format and several APIs changed, and three of the security fixes
+need action on your side — a seed used by `ReplayWindowChannel` should be replaced, not migrated.
+Read [`MIGRATION-0.3.md`](./MIGRATION-0.3.md) before upgrading.
 
 Requirements:
 
@@ -125,6 +202,10 @@ Requirements:
 | `ReplayWindowChannel` | Accept out-of-order packets within a bounded anti-replay window. |
 | `ChronoMeshNode` | Multi-node channel using wire-v3 packets (node id, epoch, millisecond timestamp) with checkpoint export/restore. Not a ratchet: see [Limitations](#limitations--non-goals). |
 | `DualSlotContainer` / `ChronoWalJournal` | Crash-recovery persistence: a two-slot state file and a SHA-256-chained append-only log. |
+| `Identity`     | `pq`: long-term post-quantum identity — X25519 DH key, ML-KEM-768 key and Ed25519 signing key (§3). `from_seed` is deterministic, `generate()` draws from the OS. |
+| `PreKeyBundle` | `pq`: the bytes a client publishes so others can start a session — the three identity keys plus an Ed25519-signed X25519 prekey and optionally a one-time prekey. `from_bytes` verifies the signature, not the identity (§3.4). |
+| `InitialMessage` | `pq`: the PQXDH handshake message, 2454 bytes (2458 with a one-time prekey). `initial_message` produces it, `accept_initial` verifies it and yields the session secrets. |
+| `SessionState` | `pq`: one side of the Double Ratchet — root key, both chain keys, ratchet keypair and skipped-key cache (§7). `for_initiator`/`for_responder` build it, `export_sealed`/`import_sealed` persist it under a wrap key. |
 | `Error`        | Typed errors: tampering, replay, version, format.   |
 
 ### Methods you'll actually use
