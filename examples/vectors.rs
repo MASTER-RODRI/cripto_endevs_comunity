@@ -1780,8 +1780,7 @@ impl Conversation {
              afterwards is 4, the length of the chain that step replaced.",
         ));
 
-        for index in 4..6 {
-            let message = &self.a_messages[index];
+        for (index, message) in self.a_messages.iter().enumerate().skip(4).take(2) {
             vectors.push(vector(
                 if index == 4 {
                     "a-to-b-message-0-round-2"
