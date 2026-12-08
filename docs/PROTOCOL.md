@@ -623,22 +623,111 @@ State this plainly to users; do not let the README imply otherwise.
 
 ## 10. Test vectors
 
-`tests/vectors/ratchet_v4.json` will carry deterministic vectors generated from fixed seeds.
-It does **not exist yet** — task T8 creates it — and until then this section is a commitment, not
-a description. No implementation should claim conformance against a file that is not there.
+`tests/vectors/ratchet_v4.json` ships with this revision and is the published, machine-readable
+vector set for wire v4. It is **generated, not hand-written**: `examples/vectors.rs` derives every
+value from the fixed inputs listed in its `fixtures` array, and nothing in it draws randomness —
+no `getrandom`, no clock, no counter — so regenerating produces a byte-identical file that can be
+diffed in review. It contains 34 vectors in five groups:
 
-Covering:
+| Group | Vectors | Spec | Covers |
+|---|---|---|---|
+| `g1-identity-and-prekeys` | 5 | §3, §3.1, §3.3 | A 128-byte identity seed and every derived public component; the §3 fingerprint; `spk_sig` over `spk_id ‖ spk_dh`; both `PreKeyBundle` encodings at 1349 and 1385 bytes |
+| `g2-pqxdh-handshake` | 2 | §5.1, §5.2, §5.2.1 | Both handshake shapes: `DH1`–`DH4`, `ss_kem`, `SK`, `K_conf`, the derived `N_conf`, the associated data, the sealed confirmation, the transcript signature, and the full initial message at 2454 and 2458 bytes |
+| `g3-ratchet-receiving-a-to-b` | 5 | §4, §6.1, §6.2, §6.3 | The receiving side in delivery order: the §6.1 ratchet step, an in-chain advance, one skipped key, a message recovered from the §6.3 cache, and a replay |
+| `g4-ratchet-sending-a-to-b-and-b-to-a` | 13 | §4, §5.3, §6.1, §6.2 | The sending side in both directions: the initiator's first chain, both halves of three ratchet steps, `pn`/`n`/`dh_pub` for every header, the message keys, and the exact packet bytes |
+| `g5-rejections` | 9 | §3.1, §4, §5.1, §5.2, §5.2.1 | Inputs a conforming implementation MUST refuse: truncation before the header and inside the tag, a flipped ciphertext byte at packet offset 42 (header and tag untouched), a wrong version, a reserved flag bit, a short and a wrong-version initial message, a flipped `kem_ct`, and a short bundle |
 
-1. handshake with and without an OPK,
-2. three consecutive ratchet steps,
-3. out-of-order delivery across a ratchet step,
-4. skipped-key exhaustion at the bound,
-5. rejection of a replayed message,
-6. rejection of a modified header field,
-7. a truncated and an over-long packet.
+Every vector names the spec section it exercises and states its inputs and outputs as hex (or as
+a decimal for counters and lengths), with integers in the byte order the wire uses. Fixed inputs
+such as identity seeds and ratchet secrets appear once in `fixtures` and are referenced by name,
+so a reader can follow any vector without this crate's source. `expect_error` values are this
+implementation's typed refusal; any implementation must refuse the same input, but the variant
+name is this crate's vocabulary and not a protocol requirement.
 
-Vectors are keyed by label, and every vector records the expected ciphertext bytes so a
-second implementation can assert byte equality, not just round-trip success.
+Not every published value is an independent derivation of this document, and §10 is the place to
+say which is which. The generator **re-derives and asserts** everything the document gives an
+equation for: the four §5.1 DH outputs, `SK`, `K_conf`, the derived `N_conf`, the §3
+fingerprint (`HKDF-SHA256(salt = 32 × 0x00, ikm = ik_dh ‖ ik_kem ‖ ik_sig, info =
+"CN4:fingerprint")`), the §5.2.1 associated data and transcript, every §6.1 `KDF_RK` and §6.2
+`KDF_CK` output, the `CN4:ratchet:msgkey` expansion, and every §4 packet — a disagreement
+aborts generation instead of baking a wrong file. The remaining values in `g1` are **emitted by
+the crate and pinned, not re-derived**: `ik_kem_encapsulation_key`, `ik_sig_public`,
+`signed_prekey_signature` and the two `prekey_bundle` encodings. FIPS 203 seed expansion and
+RFC 8032 signing are library primitives this crate does not restate, so `g1` pins that the
+identity, signature and bundle bytes stay what the crate produced, and it is a self-consistency
+check for those four values rather than a second implementation of them.
+
+### 10.1 Two commands, and what each one proves
+
+The groups split along the one asymmetry the implementation has, and the split is a
+`requires_feature` marker in the file, not a comment:
+
+```
+cargo test --test pq_vectors                          # verifies the 21 deterministic vectors
+cargo test --features test-vectors --test pq_vectors  # verifies all 34, sending half included
+```
+
+Without the `test-vectors` feature, the crate draws the ML-KEM encapsulation seed of §5.1 and
+every ratchet keypair from `getrandom`, so no *sending*-side byte is reproducible at all and no
+file could pin them (decision D8). The default run therefore verifies `g1`, `g2`, `g3` and `g5`:
+identity and prekeys, the responder side of the handshake — decapsulation is deterministic, so
+`accept_initial` reproduces `SK`, `K_conf`, the derived nonce and the transcript signature from
+the published message alone — the receiving chains, packets through `open`, and every rejection.
+
+`cargo test --features test-vectors` additionally verifies `g4` byte for byte, with the crate as
+the *producer*: each message key, each header field, each `pn`/`n`, and each packet from `seal`
+is compared against the published bytes, and each published intermediate (`KDF_RK` outputs, chain
+keys) is re-derived from the document's own equations and checked against them.
+
+Enabling `test-vectors` in a release profile is a **compile error**, not a convention: the crate
+raises `compile_error!` whenever the feature is on with `debug_assertions` off, so a deterministic
+seam cannot be linked into a published artifact. Conformance runs are debug-only.
+
+### 10.2 Nothing is skipped silently
+
+A gated group is announced, never quietly dropped. `gated_groups_are_present_and_announced` runs
+in both builds and fails if the gated groups are missing from the file, if a group is gated on an
+unknown feature, or if a gated group declares no vectors; in a build without the feature it prints
+the exact command above and states that 13 sending-side vectors were not verified. In the build
+with the feature, the gated runner additionally asserts that it verified every gated vector the
+file declares, so "the feature was forgotten" cannot present itself as success. This is
+deliberately the opposite of E5 in the task log, where a suite that never ran reported green for
+months.
+
+The counts above are themselves a test. `the_file_declares_exactly_the_published_counts` asserts
+the exact per-group totals (5, 2, 5, 13, 9 — 21 deterministic and 13 gated), so appending a vector
+without updating this section, or losing one that this section still promises, fails the default
+suite. The file's reader is hardened for the same reason: a repeated object key is refused rather
+than resolved to its first value, and nesting deeper than 32 levels is an error instead of a stack
+overflow, so an ambiguous or hostile file fails as a test rather than passing half-verified.
+
+### 10.3 How a second implementation consumes the file
+
+1. Read `fixtures` first; every `{"name": …, "fixture": …}` reference resolves to it.
+2. For each group, check the `requires_feature` marker against what your implementation can
+   reproduce. If your implementation accepts caller-supplied randomness, run every group; if it
+   can only be driven through its own screen, run `g1`, `g2`, `g3` and `g5` and treat `g4` as the
+   specification of the sending half rather than as runnable output.
+3. Assert byte equality on every `outputs` entry, in the order the vectors appear: `g3` opens in
+   document order against one session, because each vector records the counters the previous one
+   left behind.
+4. Compare `expect_error` only for the input/refusal pairing, not for the wording.
+
+### 10.4 What the file still does not cover
+
+- **No negative vectors beyond `g5`.** Unbounded fuzzing of the parser, the §6.3 bounds at their
+exact edges (`MAX_SKIP` = 1000 accepted, 1001 refused, the 2000-entry cache) and the §7 sealed
+state are not in the file. `g5` is a spot check, not a coverage claim.
+- **No §7 persistence vectors.** Sealed state is keyed by a caller-supplied wrap key and the
+  specification deliberately derives nothing, so a vector would pin this implementation's
+  encoding rather than a protocol value.
+- **No cross-implementation differential.** The file is produced by the reference implementation
+  and checked against it. It proves the reference is reproducible, not that an independent
+  implementation agrees — that requires one, which is the point of publishing the file.
+- **`g4` is unreachable without the deterministic seam.** A second implementation that cannot
+  inject its own ratchet keypairs and encapsulation seed can verify every value in `g4` by hand
+  from the §6.1 and §6.2 equations, but cannot reproduce the packets without implementing those
+  equations itself.
 
 ---
 
