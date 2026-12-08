@@ -74,9 +74,13 @@ started with are gone, fixed by declaring the real contract, not by silencing th
 5. **A reserve/commit split on `OneTimePrekeyStore`.** Forgery can burn one prekey per
    well-framed message. Availability only, never confidentiality, and now pinned as behaviour by
    `the_one_time_prekey_trade_off_costs_availability_never_confidentiality` in `tests/pq_ffi.rs`.
-6. **The crate version and the README install line.** `Cargo.toml` says `0.2.1` and the README
-   snippet still installs `0.2.0`; the release version is a parent decision and was deliberately
-   not touched by the documentation pass.
+6. **C#, Java and TypeScript wrappers for `pq`.** Those bindings still cover `CryptoNugget`
+   only; the `pq` surface is reachable from C today, and the managed wrappers need a marshalling
+   shape (`CnPqX**` written only on `0`) that they do not have yet.
+7. **Publishing 0.3.0.** `Cargo.toml` says `0.3.0` and the README install blockquote tells a
+   visitor plainly that the published `0.2.1` contains no `pq` module at all. There is no git tag
+   and no crates.io entry yet, which is why `CHANGELOG` still reads `0.3.0 - unreleased`. Tagging
+   and publishing are the owner's decision, not this branch's.
 
 ## Known limitations that must not be quietly dropped
 

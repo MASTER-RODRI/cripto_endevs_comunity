@@ -3,7 +3,8 @@
 Convert `cripto_endevs_comunity` from a symmetric-only lockstep channel into a
 two-party, post-quantum hybrid **Double Ratchet** (X25519 + ML-KEM-768) with real
 forward secrecy, post-compromise security, and a published spec + test vectors.
-Target: `0.3.0`. Wire format: `v3` (v1/v2 remain readable inbound).
+Target: `0.3.0`. Wire format: **`v4`** (`CN4:` labels; `v2`/`v3` are already taken by `Packet`
+and ChronoMesh, see E7, and remain readable inbound).
 
 ---
 
