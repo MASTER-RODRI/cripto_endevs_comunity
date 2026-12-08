@@ -127,6 +127,14 @@ impl ReplayWindowChannel {
         }
         self.ensure_sequence_is_new(packet.sequence)?;
 
+        // No nonce-recomputation guard here. On this branch the sender draws a fresh 96-bit
+        // nonce from `OsRng` for every packet and the receiver consumes it from the wire, so
+        // there is no locally derivable expected value to compare against: the branch removed
+        // the static `rx_nonce_mask`/`compute_nonce` scheme precisely because reusing a
+        // deterministic `(key, nonce)` pair across instances or restarts repeated the GCM
+        // keystream. The property the comparison would have protected is provided by the AEAD
+        // itself: the nonce is an input to the GCM tag, so a caller-chosen nonce that was not
+        // the one the sender used fails authentication below.
         let internal_aad = build_internal_aad_v2(packet.flags, packet.sequence, aad)?;
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.rx_key));
         let nonce = Nonce::from_slice(&packet.nonce);

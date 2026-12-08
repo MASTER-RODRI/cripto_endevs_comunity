@@ -38,6 +38,8 @@ pub enum Error {
     IntegridadContextoCorrupta,
     /// Error de puntero nulo, buffer insuficiente o pánico capturado en la frontera FFI.
     FfiParametroInvalido,
+    /// Error de entrada/salida (I/O) en disco o almacenamiento persistente.
+    Io(String),
 }
 
 impl Error {
@@ -61,6 +63,10 @@ impl Error {
             Error::AadDemasiadoLargo => -14,
             Error::IntegridadContextoCorrupta => -15,
             Error::FfiParametroInvalido => -16,
+            // `-17..-30` belong to the `pq` module's own code space (`CN_PQ_ERR_*`), so the
+            // first free legacy code is `-31`. Keeping I/O here rather than widening the pq
+            // range means a C caller never has to disambiguate two meanings for one integer.
+            Error::Io(_) => -31,
         }
     }
 }
@@ -111,8 +117,15 @@ impl std::fmt::Display for Error {
                 f,
                 "Parámetro FFI inválido (puntero nulo o capacidad de buffer insuficiente)"
             ),
+            Error::Io(e) => write!(f, "Error de entrada/salida (I/O) en almacenamiento: {}", e),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Error::Io(err.to_string())
+    }
+}

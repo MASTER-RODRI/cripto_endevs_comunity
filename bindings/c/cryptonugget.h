@@ -32,6 +32,7 @@ typedef struct CnMeshHandle CnMeshHandle;
 #define CN_ERR_AAD_TOO_LONG          -14
 #define CN_ERR_INTEGRITY_CORRUPTED   -15
 #define CN_ERR_FFI_INVALID_PARAM     -16
+#define CN_ERR_IO                    -31
 
 /* Post-quantum Double Ratchet only (cn_pq_*, -17..-30). A pq failure with no
  * equivalent above gets its own code; cn_pq_error_name() names every one. */
