@@ -46,7 +46,7 @@ Target: `0.3.0`. Wire format: `v3` (v1/v2 remain readable inbound).
 | T5 | PQXDH initial handshake: concatenate X25519 DHs with ML-KEM-768 shared secret, HKDF into root key; bind transcript hash | S7, S3 | worker | `6df1501`, rebuilt X25519-only in `1355722` |
 | T6 | Double Ratchet core: `KDF_RK`, `KDF_CK`, separate TX/RX chains, bounded skipped-message-key cache, header `{dh_pub, pn, n}` | S1, S7 | worker | `8df48f3`, remediated in `f2f76e6` and `3e56cd3` |
 | T7 | Wire format **v4** encode/decode with fuzz-safe parsing; every length checked before slicing; no attacker-reachable panic | S1, S7 | worker | `e892e78` |
-| T8 | Published test vectors in JSON + conformance tests that a second implementation can run | S4, S6 | worker | pending |
+| T8 | Published test vectors in JSON + conformance tests that a second implementation can run | S4, S6 | worker | `41facdb` (seam), `fab9aea` (vectors + suite) |
 | T9 | `cargo-fuzz` targets for every parser entry point (`Packet`, snapshot, v4 header, prekey bundle) | S4 | inline | pending |
 | T10 | FFI + bindings update (C, C#, Java, TypeScript) for the new API, keeping `catch_unwind` discipline; clears the 31 `not_unsafe_ptr_arg_deref` errors in `src/ffi.rs` | S1 | worker | pending |
 | T11 | README/SECURITY/CHANGELOG honesty pass: remove claims the code does not meet | S6, S5 | inline | `8172c6d`, `7e674df` |
@@ -248,3 +248,43 @@ Ruled instead:
   reported green for months, and a feature-gated suite reproduces exactly that failure mode.
 - `docs/PROTOCOL.md` §10 must state which groups are pinned under the feature, which without
   it, and the two exact commands.
+
+**E33 — T8 closed in two slices, and the independent verifier found four defects the worker's
+own evidence could not.** `41facdb` (seam), `fab9aea` (vectors + suite). Verdicts on the ten
+claims: 6 PASS, 4 PARTIAL, 0 FAIL — and every defect below was in the part the worker believed
+was finished.
+
+1. **A published value could go unverified.** An extra vector appended to a non-gated group was
+   silently ignored: the suite stayed green with 35 vectors while §10 declares 34. A vector
+   file whose volume is unchecked is a file where a typo removes coverage without a signal.
+   Fixed by asserting the exact per-group counts (5/2/5/13/9 with the gated flag), proven by
+   injecting a sixth g1 vector and watching the default suite fail.
+2. **The hand-written JSON reader accepted duplicate object keys** and kept the first, so a
+   contradictory second `"hex"` shipped in a file that still parsed as valid JSON and verified
+   as green. It also recursed without a depth cap: 200 000 nested arrays aborted the harness
+   with `STATUS_STACK_OVERFLOW` instead of failing as a test. Both now fail cleanly, with the
+   byte offset.
+3. **`packet-flipped-ciphertext-byte` did not flip a ciphertext byte.** The mutated offset was
+   85, the last byte of the 16-byte tag; ciphertext spans 42..70 and the tag 70..86. The vector
+   now flips `packet[42]`, so a second implementation reading its name reproduces the case it
+   names rather than a different one. `expect_error` stayed `AuthenticationFailed`, which is the
+   one place where a vector's name changed and its expectation legitimately did not.
+4. **§10 overstated the generator.** `fingerprint` was emitted from an accessor while §3 defines
+   it as HKDF, so the blanket "every value derived from the document's equations" was false. It
+   is now re-derived with `hkdf32(None, ik_dh‖ik_kem‖ik_sig, "CN4:fingerprint")` and asserted
+   against the crate, and §10 names the four g1 values that remain crate-emitted and pinned
+   (`ik_kem`, `ik_sig`, `spk_sig`, the bundle encodings) instead of implying otherwise.
+
+Also closed: the release-build policy is now a `compile_error!` on
+`all(feature = "test-vectors", not(debug_assertions))` rather than a comment — the verifier had
+shown `cargo build --release --lib --features test-vectors` succeeding with the twins in the
+rlib; three dead-code tuples existed, not one; the D8 claim-3 regression test now compares the
+committed state and the cache consumption, because equal message keys alone would not catch a
+bypass that returns the right key through the wrong transition (the receiving-half key does not
+depend on `fresh`); and the hoisted `fresh` closure was moved back to where the baseline drew
+entropy, so no caller-visible error precedence moved.
+
+Final state: **174 tests** default, **175** with `test-vectors`, **65** with
+`--no-default-features`, `--check` current at 131,766 bytes, `cargo doc` back to its 3
+pre-existing warnings. The seam is measured absent by symbol probe in a default build, not
+argued from `Cargo.toml`.
