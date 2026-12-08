@@ -1,0 +1,7 @@
+# Fuzzing build output and campaign state. The committed corpus is `seeds/`, never `corpus/`:
+# `corpus/` is the write corpus libFuzzer and the fallback harness fill during a campaign, and
+# `artifacts/`/`findings/` hold the inputs a campaign says are crashes.
+/target
+/corpus
+/artifacts
+/findings

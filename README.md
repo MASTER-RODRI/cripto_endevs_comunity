@@ -22,6 +22,7 @@
 - [Limitations & non-goals](#limitations--non-goals)
 - [Performance & reliability](#performance--reliability)
 - [Testing & CI](#testing--ci)
+- [Fuzzing](#fuzzing)
 - [Safe-usage checklist](#safe-usage-checklist)
 - [Versioning & wire format](#versioning--wire-format)
 - [License](#license)
@@ -389,6 +390,41 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all-features
 ```
+
+---
+
+## Fuzzing
+
+`fuzz/` is a **separate package** with nine `cargo-fuzz` targets, one for each parser that
+consumes bytes this crate did not produce: the `§5.2` initial message, the `§4` 42-byte header,
+`§3`'s prekey bundle, `§7`'s sealed state, `pq::packet::open` against a real session, the legacy
+`Packet` codec (`from_bytes` and `from_base64`), the wire-v3 live and persisted-record paths,
+the snapshot frame, and the `DualSlotContainer` header. It has an empty `[workspace]` table, so a
+plain `cargo test` at the repository root neither builds nor runs it.
+
+```bash
+cd fuzz
+cargo run --release --bin deterministic -- --seeds-only   # does every seed still parse?
+cargo run --release --bin deterministic -- --seconds 60   # 60 s per target, one at a time
+```
+
+`fuzz/seeds/<target>/` holds a committed corpus built from the published conformance vectors of
+`docs/PROTOCOL.md` §10 and from frames this crate sealed itself, plus one targeted edit of each
+to reach the rejection paths — a parser that only sees random noise never gets past its length
+gate. `tests/fuzz_regressions.rs` reads those same files, so a seed that stops parsing or stops
+being accepted fails `cargo test`.
+
+Two honest limits, both documented in `fuzz/README.md`:
+
+- **No sanitizer run has happened.** `cargo +nightly fuzz build` cannot link on
+  `x86_64-pc-windows-msvc` with the MSVC toolset installed here (no `clang_rt.asan*` runtime),
+  and every coverage-instrumented variant either crashes rustc's LLVM or dies at startup. The
+  targets are ordinary `cargo-fuzz` targets and run unchanged on a host where sanitizer
+  coverage works; nothing in `fuzz/` is host-specific.
+- **What did run is a deterministic mutation sweep, not coverage-guided fuzzing.** It executed
+  681,188,603 inputs across the nine targets with **zero panics, aborts or hangs**, and reached
+  every named rejection path of each parser. A campaign that finds nothing is evidence, not a
+  proof, and it says nothing about what a coverage-guided search would have found.
 
 ---
 
