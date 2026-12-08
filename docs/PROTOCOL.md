@@ -587,14 +587,38 @@ within one round trip, which is the real guarantee and the one stated here.
 
 State this plainly to users; do not let the README imply otherwise.
 
-- **No post-quantum ratchet.** ML-KEM protection covers **session establishment only**
-  (§5.1). An adversary who records traffic today and later obtains a cryptographically
-  relevant quantum computer can break the X25519 ratchet steps of §6, and with them the keys
-  of every chain derived after the handshake. What that adversary does *not* get is the
-  hybrid session key established in §5. A post-quantum ratchet — for example Signal's *SPQR*
-  line of work, which ratchets a KEM rather than a DH — is **future work and is not
-  implemented here**. Nothing in this document should be read as claiming that the whole
-  channel is post-quantum secure.
+- **The whole recorded session is protected exactly as well as ML-KEM, and no better.**
+  Establishment (§5) is PQXDH, and every chain key of §6 is `HKDF(salt = RK, ikm = DH)`
+  (`src/pq/ratchet.rs`), with `RK₀` set to the session key `SK` of §5.1. That single fact
+  fixes the whole property, in both directions: a classical ratchet step can never produce a
+  key an adversary who cannot recover `SK` could derive, and an adversary who does recover
+  `SK` gets every chain key of the recorded session. Precisely:
+
+  - breaking X25519 alone — with ML-KEM intact — does not open the recorded session;
+  - breaking ML-KEM alone — with X25519 intact — does not open it either;
+  - **if ML-KEM falls, every recorded message falls with it.** Not because ML-KEM alone is
+    enough, but because whoever can break ML-KEM can also break the X25519 ratchet steps, so
+    `SK` falls and every chain key derived from it falls. The classical ratchet adds **no**
+    post-quantum secrecy to fall back on.
+
+  A post-quantum ratchet — for example Signal's *SPQR* line of work, which ratchets a KEM
+  rather than a DH — is **future work and is not implemented here**. Nothing in this document
+  should be read as claiming that the channel is post-quantum secure *beyond* what ML-KEM
+  gives, or that the ratchet is a second, independent line of post-quantum defence.
+- **No post-compromise healing against a quantum adversary.** §8's healing property is stated
+  against a **classical** attacker, and that is the case it keeps working for. An attacker
+  who holds a captured session state *and* a cryptographically relevant quantum computer
+  follows every later X25519 ratchet step of §6 indefinitely: each step's `DH` output is
+  recoverable, and with the captured root key it re-derives each next chain key, so the
+  session never heals. Healing against a quantum adversary needs a post-quantum ratchet,
+  which is the future work named above.
+- **A one-time prekey can be burned before the handshake verifies.** The §3.2 store is
+  consulted before the §5.2 confirmation is authenticated, so a well-framed message that
+  names a one-time prekey spends that prekey even when its confirmation or its transcript
+  signature then fails. An initiator can therefore burn one prekey per message it sends. The
+  cost is availability, never confidentiality: the no-OPK handshake of §5 is a first-class
+  form that keeps authentication and the hybrid exchange, and the fix — a reserve/commit
+  split on the store — is recorded future work rather than a shipped guarantee.
 - **No identity verification.** The protocol produces a fingerprint; deciding that a
   fingerprint belongs to the right person is a UI and human problem. Without out-of-band
   verification, a malicious prekey server can substitute a bundle (MITM).

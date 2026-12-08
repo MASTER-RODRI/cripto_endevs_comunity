@@ -687,7 +687,7 @@ pub unsafe extern "C" fn cn_mesh_get_integrity_sha256(
 /// ratchet private key (decision E23). A session is an opaque handle, and the only things that
 /// leave it are ciphertext, plaintext and the sealed state blob of §7 — which is ciphertext
 /// under a wrap key the caller supplies and owns. The single exception is
-/// [`cn_pq_identity_seed`], which mirrors `pq::Identity::secret_seed` because an application
+/// [`pq::cn_pq_identity_seed`], which mirrors `pq::Identity::secret_seed` because an application
 /// cannot persist an identity without it; its `# Safety` section states that plainly, and the C
 /// header repeats it.
 ///
@@ -701,8 +701,8 @@ pub unsafe extern "C" fn cn_mesh_get_integrity_sha256(
 /// entry points took after T15.
 ///
 /// Two entry points cannot know their length in advance, and both are observations that mutate
-/// nothing: [`cn_pq_session_export_sealed`] grows with the skipped-key cache, and
-/// [`cn_pq_session_import_sealed`] is a constructor. Their `-16` is retryable for that reason,
+/// nothing: [`pq::cn_pq_session_export_sealed`] grows with the skipped-key cache, and
+/// [`pq::cn_pq_session_import_sealed`] is a constructor. Their `-16` is retryable for that reason,
 /// exactly as `cn_mesh_open_persisted`'s is.
 ///
 /// # Error codes
@@ -711,7 +711,7 @@ pub unsafe extern "C" fn cn_mesh_get_integrity_sha256(
 /// record, `-3` for an unsupported version, `-4` for a failed authentication, `-6` for an
 /// internal impossibility, `-10` for a replay and `-16` for a null pointer or a buffer the
 /// caller sized wrong. A `pq` failure with no equivalent gets a new code in the `-17..-30`
-/// range, documented on its constant and returned as a name by [`cn_pq_error_name`]. There is
+/// range, documented on its constant and returned as a name by [`pq::cn_pq_error_name`]. There is
 /// no global last-error state.
 #[cfg(feature = "pq")]
 pub mod pq {

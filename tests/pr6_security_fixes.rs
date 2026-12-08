@@ -46,7 +46,10 @@ fn replay_window_never_repeats_a_nonce_within_one_channel() {
     let mut seen: HashSet<[u8; 12]> = HashSet::new();
     for _ in 0..128 {
         let packet = channel.seal(b"x", b"").unwrap();
-        assert!(seen.insert(packet.nonce), "duplicate nonce inside one channel");
+        assert!(
+            seen.insert(packet.nonce),
+            "duplicate nonce inside one channel"
+        );
     }
 }
 

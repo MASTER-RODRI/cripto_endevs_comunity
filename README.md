@@ -2,13 +2,12 @@
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 [![Crates.io](https://img.shields.io/crates/v/cripto_endevs_comunity)](https://crates.io/crates/cripto_endevs_comunity)
-[![CI](https://github.com/MASTER-RODRI/cripto_endevs_comunity/actions/workflows/ci.yml/badge.svg)](https://github.com/MASTER-RODRI/cripto_endevs_comunity/actions/workflows/ci.yml)
 
-> A small **two-party authenticated channel** in Rust. AES-256-GCM, HKDF-SHA-256, one symmetric HKDF chain per direction, zeroized state, no `unsafe` outside the FFI layer.
+> A small **two-party authenticated channel** in Rust. AES-256-GCM, HKDF-SHA-256, one symmetric HKDF chain per direction, zeroized state, no `unsafe` outside the FFI layer — plus an optional, self-contained **post-quantum Double Ratchet** (`pq`, on by default) in its own API.
 
-**Use it when** you have two participants, a way to share a 32-byte secret over a separate secure channel, and you need an authenticated, ordered, replay-resistant message stream.
+**Use it when** you have two participants, a way to share a 32-byte secret over a separate secure channel, and you need an authenticated, ordered, replay-resistant message stream — or when you need PQXDH key exchange, forward secrecy and post-compromise security, and can publish a signed prekey bundle: that is the `pq` module, and it needs no shared secret at all.
 
-**Don't use it when** you need key exchange, post-compromise security, group messaging, identity, multi-device sync, or out-of-order delivery. See [Limitations](#limitations--non-goals).
+**Don't use it when** you need group messaging, multi-device sync, a prekey server, or identity verification out of the box. The legacy `Mode` channels also give you no key exchange, no post-compromise security and no out-of-order delivery; the `pq` module gives you the first two but is still not a prekey server and does not verify identities for you. See [Limitations](#limitations--non-goals).
 
 ---
 
@@ -65,7 +64,7 @@ cargo run --example demo
 
 ```toml
 [dependencies]
-cripto_endevs_comunity = "0.2.0"
+cripto_endevs_comunity = "0.3.0"
 ```
 
 Requirements:
@@ -77,8 +76,12 @@ Requirements:
   **self-contained** post-quantum Double Ratchet — identity and prekeys, the PQXDH
   handshake, the ratchet, wire v4 and sealed session state — specified in
   [`docs/PROTOCOL.md`](./docs/PROTOCOL.md) and reachable only through its own API, not
-  through any `Mode` variant. Its `ml-kem` dependency has never been independently
-  audited (see [Limitations](#limitations--non-goals)).
+  through any `Mode` variant. The whole recorded `pq` session, ratchet included, is
+  protected exactly as well as ML-KEM and no better: breaking X25519 alone or ML-KEM alone
+  does not open it, and if ML-KEM falls every recorded message falls with it. Its `ml-kem`
+  dependency has never been independently audited (see
+  [Limitations](#limitations--non-goals)); `docs/PROTOCOL.md` §9 states the full set of
+  non-guarantees.
 
 ---
 
@@ -335,12 +338,15 @@ properties.
   supports bounded reordering and gives up the ratchet to do it.
 - **Replay tracking for `StatelessEnvelope`.** Each seal is independent; store packet IDs
   or hashes yourself if replay matters.
-- **Post-quantum key establishment.** The session modes are symmetric and inherit
-  whatever secrecy the seed has. The post-quantum work in this branch depends on the
-  RustCrypto `ml-kem` crate, which has **never been independently audited** — a
-  memory-safety bug in that implementation is outside any hybrid-composition argument.
-  That work is not part of any shipped session mode, and nothing in this repository
-  records an independent audit of this crate.
+- **Post-quantum protection in the legacy modes.** The ordered, envelope, replay-window and
+  ChronoMesh modes are symmetric and inherit whatever secrecy the seed has; none of them is
+  post-quantum. The `pq` feature ships a separate session mode that is — PQXDH establishment
+  plus a Double Ratchet, in its own API and not through `Mode` — and it is exactly as strong
+  as ML-KEM: breaking X25519 alone does not open a recorded session and neither does
+  breaking ML-KEM alone, but if ML-KEM falls every recorded message falls with it. The
+  RustCrypto `ml-kem` crate has **never been independently audited** — a memory-safety bug in
+  that implementation is outside any hybrid-composition argument — and nothing in this
+  repository records an independent audit of this crate.
 - **Formal verification.** The construction follows standard primitives and has been
   tested, but it has not been machine-checked.
 - **Persistent snapshots.** Supported for the ordered channel, but only with a 32-byte

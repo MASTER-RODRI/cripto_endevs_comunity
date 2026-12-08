@@ -1,9 +1,11 @@
 #![deny(unsafe_code)]
 
-//! # CryptoNugget (v0.5 - Multi-Language FFI & Self-Healing Persistence Edition)
+//! # CryptoNugget (Multi-Language FFI & Self-Healing Persistence Edition)
 //!
 //! Desarrollado por: ENRODMONTPAR (https://github.com/MASTER-RODRI)
 //! Licencia: MIT
+//!
+//! La versión publicada es la que declara `Cargo.toml`; este encabezado no la repite.
 //!
 //! Arquitectura criptográfica basada en el tiempo, distribuida, multi-lenguaje y resistente a apagones:
 //! - **Núcleo Rust sin `unsafe` (`#![deny(unsafe_code)]`)** con limpieza determinista `Zeroize`.
@@ -16,8 +18,16 @@
 //!   append-only encadenada con SHA-256 que detecta truncamientos por corte eléctrico y rescata todos
 //!   los frames completos anteriores al corte. Ninguno de los dos cubre que el archivo entero sea
 //!   reemplazado por uno más viejo: ver [`DualSlotContainer::recover_latest_valid`].
-//! - **Interoperabilidad Universal (`ffi.rs`):** C-ABI lista para C# (.NET P/Invoke), C/C++, Java,
-//!   TypeScript/Node y WebAssembly.
+//! - **Interoperabilidad (`ffi.rs`):** C-ABI con bindings en `bindings/` para C, C# (.NET
+//!   P/Invoke), Java y TypeScript/Node. No hay binding de WebAssembly: la ABI es una `cdylib`
+//!   nativa y una capa WASM requeriría un adaptador que este repositorio no incluye.
+//! - **Protocolo post-cuántico híbrido (`pq`, activado por defecto):** un Double Ratchet
+//!   X25519 + ML-KEM-768 autocontenido — identidad y prekeys firmadas, handshake PQXDH, ratchet
+//!   con caché de claves saltadas, wire v4 y estado de sesión sellado — especificado en
+//!   `docs/PROTOCOL.md`. Se accede sólo por su propia API y por 26 símbolos de la C-ABI, nunca
+//!   por un `Mode`. Toda la sesión grabada, ratchet incluido, es exactamente tan fuerte como
+//!   ML-KEM: romper X25519 o romper ML-KEM por separado no la abre, y si ML-KEM cae, cae cada
+//!   mensaje grabado. Su dependencia `ml-kem` nunca ha sido auditada de forma independiente.
 
 mod error;
 pub mod ffi;

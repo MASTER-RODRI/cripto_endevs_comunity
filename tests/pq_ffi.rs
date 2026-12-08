@@ -1489,6 +1489,82 @@ fn a_one_time_prekey_is_consumed_exactly_once() {
 }
 
 #[test]
+fn the_one_time_prekey_trade_off_costs_availability_never_confidentiality() {
+    // Part 1 — the trade-off recorded in the feature log (E37) is behaviour, not prose: the
+    // store is consulted before §5.2's confirmation is authenticated, so a message that names
+    // an unconsumed one-time prekey spends it even when authentication then fails.
+    let store = store_new();
+    let responder = identity_from_seed(&seed(0x40));
+    let initiator = identity_from_seed(&seed(0x10));
+    let opk_id = 11u32;
+    let opk_public = store_generate(&store, opk_id);
+    let bundle = bundle_new(
+        &responder,
+        SPK_ID,
+        &SPK_PRIVATE,
+        Some((&opk_public, opk_id)),
+    );
+    let (message, a) = initial_message(&initiator, &bundle);
+
+    // Flip the last byte. The initial message ends with the §5.2.1 confirmation ciphertext, so
+    // this destroys the AEAD tag: the bytes still frame and still name the same prekey ids, and
+    // only authentication fails.
+    let mut forged = message.clone();
+    let last = forged.len() - 1;
+    forged[last] ^= 0x01;
+
+    let (rc, out) = accept_initial(&responder, SPK_ID, &SPK_PRIVATE, Some(&store), &forged);
+    assert_eq!(
+        rc,
+        code(Error::Autenticacion),
+        "a flipped confirmation tag is an authentication failure ({})",
+        error_name(rc)
+    );
+    assert!(out.is_null(), "a rejected handshake yields no session");
+
+    // …and the prekey that message named is gone, because the store was consulted first. This
+    // is the whole point: the forgery was refused and still cost one prekey.
+    let (rc, _) = store_public_key(&store, opk_id);
+    assert_eq!(
+        rc, CN_PQ_ERR_PREKEY_NOT_FOUND,
+        "the forged message spent the prekey before it was refused"
+    );
+    let (rc, out) = accept_initial(&responder, SPK_ID, &SPK_PRIVATE, Some(&store), &message);
+    assert_eq!(
+        rc, CN_PQ_ERR_PREKEY_ALREADY_USED,
+        "the genuine message can no longer use the spent prekey"
+    );
+    assert!(out.is_null());
+    drop(a);
+
+    // Part 2 — the damage stays availability, because the handshake shape a responder serves
+    // once its one-time prekeys are gone is first class (§3.1, §5): no one-time prekey in the
+    // bundle, no store at all, and a session that still carries messages both ways. Only the
+    // one-time forward secrecy is lost.
+    let fresh_bundle = bundle_new(&responder, SPK_ID, &SPK_PRIVATE, None);
+    assert_eq!(
+        bundle_bytes(&fresh_bundle).len(),
+        BUNDLE_LEN,
+        "§3.1 without an opk"
+    );
+    let (fresh_message, a) = initial_message(&initiator, &fresh_bundle);
+    assert_eq!(
+        fresh_message.len(),
+        INITIAL_MESSAGE_LEN,
+        "§5.2.1 without an opk id"
+    );
+    let b = accepted_session(&responder, SPK_ID, &SPK_PRIVATE, None, &fresh_message);
+
+    let packet = seal(&a, b"signed-prekey-only", b"spk-only");
+    assert_eq!(
+        opened(&b, &packet, b"spk-only"),
+        b"signed-prekey-only".to_vec()
+    );
+    let reply = seal(&b, b"and it answers", b"");
+    assert_eq!(opened(&a, &reply, b""), b"and it answers".to_vec());
+}
+
+#[test]
 fn a_caller_supplied_one_time_prekey_is_imported_and_never_overwritten() {
     let store = store_new();
     let private = [0x77u8; X25519_LEN];

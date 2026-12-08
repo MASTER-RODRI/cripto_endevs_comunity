@@ -38,7 +38,7 @@ CryptoNugget is a small symmetric, authenticated channel between **two parties**
 ### What it does NOT protect against
 
 - **Master seed leakage.** Anyone with the seed can derive the entire session. There is no forward secrecy if the seed is compromised. Treat the seed and any transfer token as a root secret.
-- **Key exchange.** CryptoNugget does not perform Diffie-Hellman, PAKE, or any handshake. Seed distribution is the caller's responsibility and must use a secure, ephemeral channel.
+- **Key exchange.** The `Mode` channels perform no Diffie-Hellman, PAKE, or handshake; seed distribution there is the caller's responsibility and must use a secure, ephemeral channel. The `pq` module is the exception: it runs the PQXDH handshake of `docs/PROTOCOL.md` §5, and the distribution of signed-prekey bundles is the caller's responsibility.
 - **Identity / authentication of peers.** Anyone who holds the seed is, by definition, "the peer". None of the ordered, envelope, replay-window or ChronoMesh modes has an identity key, a signature, or a fingerprint.
 - **Out-of-order delivery in the default ordered channel.** A lost or reordered packet desynchronizes the receiver permanently. `ReplayWindowChannel` supports bounded out-of-order delivery, but with weaker security properties.
 - **Forward secrecy in `ReplayWindowChannel`.** Replay-window mode uses stable per-direction keys so it can decrypt packets out of order. It does **not** provide the per-message chain of the default ordered channel: if an in-memory replay-window key leaks, every packet protected by that direction key is compromised, past and future. The residual limit of static keys is the 96-bit nonce birthday bound (about 2^32 packets under one key), which NIST SP 800-38D accepts for this style of key.
@@ -64,7 +64,16 @@ CryptoNugget is a small symmetric, authenticated channel between **two parties**
 
 ### Security boundary
 
-The security of every CryptoNugget session reduces to **the secrecy of the `MasterSeed`** plus the soundness of `aes-gcm`, `hkdf-sha256`, `sha2`, and `OsRng`. If any of those break, the session breaks.
+The security of every **legacy** session — `CryptoNugget`, `StatelessEnvelope`,
+`ReplayWindowChannel` and `ChronoMeshNode` — reduces to **the secrecy of the `MasterSeed`** plus
+the soundness of `aes-gcm`, `hkdf-sha256`, `sha2`, and `OsRng`. If any of those break, the session
+breaks.
+
+A `pq` session does not use `MasterSeed` at all. Its root key comes from the PQXDH handshake
+(`docs/PROTOCOL.md` §5), so its security reduces to **the secrecy of that handshake's X25519 and
+ML-KEM-768 outputs** plus the soundness of the primitives listed below — which makes the whole
+recorded session, ratchet included, exactly as strong as ML-KEM and no stronger (§9 of the
+protocol).
 
 ### State snapshot handling
 
@@ -86,30 +95,40 @@ material encrypted with AES-256-GCM. Treat them as sensitive encrypted backups:
 - Known limitation: restore, re-export, restore again leaves the node at `epoch = 2`
   while a fresh peer accepts `{0, 1}`, deadlocking both directions. The same sequence
   deadlocks on 0.2.x. The v4 ratchet in `docs/PROTOCOL.md` replaces the legacy ordered
-  mode and makes a rollback a protocol violation rather than caller discipline; it is not
-  implemented in this release.
+  mode and makes a rollback a protocol violation rather than caller discipline. It ships in
+  this release behind the default `pq` feature, as its own API (`src/pq`) rather than a `Mode`
+  variant, so adopting it is a source change and not a configuration change.
 
 ## Supported Versions
 
-Only the latest published `0.2.x` release receives security fixes. The crate is pre-1.0 and the wire format may evolve in future minor versions. The on-the-wire `version` byte is reserved for explicit format migrations.
+Only the latest published `0.3.x` release receives security fixes. The crate is pre-1.0 and the wire format may evolve in future minor versions. The on-the-wire `version` byte is reserved for explicit format migrations.
 
 ## Cryptographic Inventory
 
-| Primitive          | Purpose                                  | Crate           |
-|--------------------|------------------------------------------|-----------------|
-| AES-256-GCM        | Authenticated encryption of payloads     | `aes-gcm 0.10`  |
-| HKDF-SHA-256       | Initial key derivation + ratchet step    | `hkdf 0.12`     |
-| SHA-256            | KDF hash function, snapshot and WAL digests | `sha2 0.10`  |
-| OS CSPRNG          | Master seed and per-message nonces       | `getrandom` (via `aes-gcm`'s `OsRng`) |
-| OS CSPRNG          | Snapshot, slot and envelope nonces       | `getrandom` (via `aes-gcm`'s `OsRng`) |
-| `zeroize`          | Wipe key material on mutate / drop       | `zeroize 1.8`   |
-| X25519             | Post-quantum identity/prekey layer only  | `x25519-dalek 3` (`pq` feature, default on) |
-| Ed25519            | Signed prekeys in the same layer         | `ed25519-dalek 3` (`pq` feature, default on) |
-| ML-KEM-768 (FIPS 203) | Key encapsulation in the same layer   | `ml-kem 0.3.4` (`pq` feature, default on) — **never independently audited** |
-| `base64`           | Text transport encoding                  | `base64 0.22`   |
+| Primitive             | Purpose                                     | Crate                                  |
+|-----------------------|---------------------------------------------|----------------------------------------|
+| AES-256-GCM           | Authenticated encryption of payloads        | `aes-gcm 0.10`                         |
+| HKDF-SHA-256          | Key derivation and every chain step         | `hkdf 0.12`                            |
+| SHA-256               | KDF hash, snapshot and WAL digests          | `sha2 0.10`                            |
+| OS CSPRNG             | Seeds, nonces, KEM encapsulation seeds      | `getrandom` (via `aes-gcm`'s `OsRng`)  |
+| `zeroize`             | Wipe key material on mutate / drop          | `zeroize 1.8`                          |
+| X25519                | `pq`: identity, prekeys, every DH step      | `x25519-dalek 3` (`pq` feature)        |
+| Ed25519               | `pq`: signed prekeys, handshake transcript  | `ed25519-dalek 3` (`pq` feature)       |
+| ML-KEM-768 (FIPS 203) | `pq`: §5 handshake encapsulation only       | `ml-kem 0.3.4`* (`pq` feature)         |
+| `base64`              | Text transport encoding                     | `base64 0.22`                          |
 
-No session mode uses the `pq` layer yet: the ordered channel, `StatelessEnvelope`,
-`ReplayWindowChannel` and `ChronoMeshNode` are symmetric-only and behave identically with
-`--no-default-features`. The RustCrypto `ml-kem` crate states that its implementation has
-never been independently audited; a memory-safety bug there would sit outside any
-hybrid-composition argument once that layer is used.
+\* The RustCrypto `ml-kem` crate states that its implementation has **never been independently
+audited**.
+
+The `pq` layer **is** a session mode: PQXDH establishment plus a Double Ratchet whose ratchet
+steps are X25519 and whose establishment is X25519 + ML-KEM-768. It lives in its own API
+(`src/pq`), is specified in `docs/PROTOCOL.md`, and is reachable from C through 26 symbols of the
+C ABI behind the default-on `pq` feature. It is deliberately **not** reachable through `Mode`:
+the ordered channel, `StatelessEnvelope`, `ReplayWindowChannel` and `ChronoMeshNode` are
+symmetric-only, use `MasterSeed`, and behave identically with `--no-default-features`.
+
+The RustCrypto `ml-kem` crate states that its implementation has never been independently
+audited. That is not a footnote for this crate: because every `pq` chain key descends from the
+hybrid session key, a break of ML-KEM takes every recorded `pq` message with it, and a
+memory-safety bug there would sit outside any hybrid-composition argument. See §9 of
+`docs/PROTOCOL.md`.

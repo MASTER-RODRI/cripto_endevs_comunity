@@ -228,7 +228,8 @@ Minimal flow:
 ```rust
 use cripto_endevs_comunity::pq::{handshake, identity::{Identity, X25519SecretKey}, ratchet::SessionState};
 
-// Responder publishes: Identity::public_keys() wrapped in a signed PreKeyBundle.
+// Responder publishes: Identity::public_keys() wrapped in a signed PreKeyBundle, and keeps the
+// signed-prekey secret `spk_dh` it signed that bundle with.
 // Initiator:
 let ephemeral = X25519SecretKey::generate()?;
 let (initial, secrets) = handshake::initial_message(&alice, &bundle, &ephemeral)?;
@@ -237,9 +238,16 @@ let mut alice_session = SessionState::for_initiator(&secrets)?;
 // Responder:
 let accepted = handshake::accept_initial(&bob, spk_id, &spk_dh, None, &initial.to_bytes())?;
 let mut bob_session = SessionState::for_responder(
-    accepted.session(), /* remote ratchet key from the header */,
+    accepted.session(),
+    // The **local** signed-prekey secret this handshake was addressed to — the same `spk_dh`
+    // passed to `accept_initial` above, not the initiator's ratchet key from the first header.
+    &spk_dh,
 )?;
 ```
+
+`for_responder` checks that this key's public half is the one the handshake was addressed to and
+returns `InitialRatchetKeyMismatch` for anything else, so the value it wants is always the local
+signed-prekey secret. Passing the initiator's ratchet key from the v4 header fails that check.
 
 What it does **not** give you, and what the spec says plainly in §9:
 
@@ -247,9 +255,13 @@ What it does **not** give you, and what the spec says plainly in §9:
   `spk_id ‖ spk_dh` only. An attacker who controls the bundle channel substitutes the whole
   identity, and the result verifies against *its own* signature. Only comparing the
   out-of-band `fingerprint` counters that.
-- **The ratchet is X25519 only.** ML-KEM protects session establishment. An adversary who
-  records traffic and later obtains a quantum computer breaks keys derived from ratchet steps
-  but not the hybrid session key. A post-quantum ratchet is future work.
+- **The ratchet is X25519 only, and the whole recorded session is protected exactly as well
+  as ML-KEM.** Every chain key is `HKDF(salt = RK, ikm = DH)` and the first root key is the
+  hybrid session key of §5, so breaking X25519 alone does not open the session and breaking
+  ML-KEM alone does not open it either — but **if ML-KEM falls, every recorded message falls**,
+  because the classical ratchet adds no post-quantum secrecy of its own. The real gap is
+  post-compromise healing against a quantum adversary: a captured state plus a quantum
+  computer follows every later X25519 step indefinitely. A post-quantum ratchet is future work.
 - **Post-compromise security heals directionally over one full round trip,** not in one step;
   §8 states the measured behaviour.
 - No group, no multi-device, no identity server, no transport.
@@ -281,11 +293,14 @@ bytes is asserting the wrong invariant.
 - **One-time prekeys are consumed before the handshake verifies.** A well-framed message that
   names a one-time prekey spends it even if its confirmation or transcript signature then fails,
   so an initiator can burn one prekey per message it sends. The cost is availability, never
-  confidentiality: when a responder runs out of one-time prekeys the handshake degrades to the
-  signed-prekey-only form, which §5 supports and which keeps authentication and the PQ hybrid
-  exchange while losing only the one-time forward secrecy. Signal accepts the same trade-off,
-  and the fix — a reserve/commit split on the prekey store — is recorded as future work rather
-  than patched late in this branch.
+  confidentiality. What this crate implements and tests is the **no-OPK handshake shape**: the
+  §3.1 bundle without a one-time prekey, which keeps authentication and the PQ hybrid exchange
+  and loses only one-time forward secrecy, and which completes a session carrying messages both
+  ways. What it does **not** implement is a fallback: this crate is not a prekey server, so a
+  responder handed a message that names a one-time prekey, with no store, returns `-25`
+  (`CN_PQ_ERR_PREKEY_NOT_FOUND`) rather than quietly accepting the signed-prekey-only form.
+  Signal accepts the same trade-off, and the fix — a reserve/commit split on the prekey store —
+  is recorded as future work rather than patched late in this branch.
 - Interoperability vectors for wire v4 **are** published: `tests/vectors/ratchet_v4.json`, 34
   vectors in five groups, 21 verified by the default suite and 13 sending-side ones behind
   `--features test-vectors`. `docs/PROTOCOL.md` §10 states what each group pins and which four

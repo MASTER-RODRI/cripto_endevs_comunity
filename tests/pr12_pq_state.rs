@@ -124,7 +124,9 @@ fn deliver(state: &mut SessionState, message: &Message) -> Vec<u8> {
     let pending = state.receive(&message.0).expect("the header selects a key");
     let plaintext = open(pending.keys(), &message.0, &message.1)
         .expect("the derived key authenticates the message");
-    state.commit(pending).expect("the plan was derived from this state");
+    state
+        .commit(pending)
+        .expect("the plan was derived from this state");
     plaintext
 }
 
@@ -275,14 +277,22 @@ fn the_skipped_key_cache_round_trips_with_its_insertion_order() {
     // The two oldest entries of chain one are gone from both sessions…
     for oldest in [&chain_one[0], &chain_one[1]] {
         assert!(!opens(&session.b, oldest), "the control evicted these");
-        assert!(!opens(&restored, oldest), "so the restored session must too");
+        assert!(
+            !opens(&restored, oldest),
+            "so the restored session must too"
+        );
     }
 
     // …while the third entry of chain one survives, and so does the head of chain two, which was
     // inserted *after* every chain-one entry. A serializer that sorted the cache — by `dh_pub`
     // bytes, or by `n` across chains — would discard one whole group instead of the two oldest
     // keys and fail one of these assertions.
-    for survivor in [&chain_one[2], &chain_one[999], &chain_two[0], &chain_two[998]] {
+    for survivor in [
+        &chain_one[2],
+        &chain_one[999],
+        &chain_two[0],
+        &chain_two[998],
+    ] {
         assert!(opens(&session.b, survivor), "the control kept this key");
         assert!(
             opens(&restored, survivor),
@@ -350,7 +360,10 @@ fn an_epoch_that_is_not_strictly_greater_is_rejected() {
 fn a_flipped_bit_in_any_field_is_rejected() {
     let session = Session::new();
     let blob = export(&session.a, 3);
-    assert!(import(&blob, &WRAP, 0).is_ok(), "the pristine blob is valid");
+    assert!(
+        import(&blob, &WRAP, 0).is_ok(),
+        "the pristine blob is valid"
+    );
 
     let len = blob.len();
     let cases: [(&str, usize, StateError); 7] = [
@@ -398,7 +411,10 @@ fn every_truncation_is_a_typed_error_and_no_length_panics() {
         );
     }
 
-    assert!(import(&blob, &WRAP, 0).is_ok(), "the full blob still imports");
+    assert!(
+        import(&blob, &WRAP, 0).is_ok(),
+        "the full blob still imports"
+    );
 
     // Appending bytes moves the AEAD tag, so an over-long blob is an authentication failure.
     let mut over_long = blob.clone();
