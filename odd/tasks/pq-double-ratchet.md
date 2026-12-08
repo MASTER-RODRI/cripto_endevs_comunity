@@ -411,3 +411,32 @@ on the one-time-prekey store (E37), a real coverage-guided fuzz campaign (host b
 `fuzz/README.md` has the six exact failures), an external audit (out of reach), and publishing
 0.3.0 (the owner's decision — no tag, no registry entry, which is why `CHANGELOG` says
 `unreleased`).
+
+**E39 — main moved, and the merge had two collisions that compiled.** `4b42791`. main advanced to
+`5db2942` while this branch was in verification: it activated the test suite, added crash-proof
+file storage (`save_atomic`/`load_from_file`/`append_to_file`/`recover_from_file`), cached a
+per-node `packet_prk`, and added `Error::Io`. Three files conflicted textually; two conflicts were
+semantic and would have survived a naive resolution with a green build.
+
+1. main's `replay.rs` added a receiver guard comparing the peer-supplied nonce against
+   `compute_nonce(rx_nonce_mask, sequence)`. Neither the field nor the function exists here: the
+   first fix on this branch removed exactly that deterministic `(key, nonce)` scheme, because it
+   repeated the GCM keystream across instances and restarts. Removing the guard was the only sound
+   resolution, and the comment left in its place records why the property it wanted is now carried
+   by the AEAD instead — the nonce is an input to the GCM tag, so a caller-chosen nonce that was
+   not the sender's fails authentication regardless.
+
+2. `Error::Io` was mapped to **-17**, which this branch had already given to
+   `CN_PQ_ERR_NO_SENDING_CHAIN`; the `pq` space is `-17..-30` and is documented in the C header.
+   Two different meanings for one integer at the C boundary is precisely the kind of defect that
+   surfaces months later in someone's error handling. I/O moved to `-31`, the first free legacy
+   code, and the header follows.
+
+The textual conflicts were both places where this branch is right by construction: the snapshot
+version byte is 3 (the resume-advances-epoch rule of E8) and nothing above wire v3 exists for
+`Packet`. main's new tests came with its code and pass unchanged.
+
+Post-merge: **213** tests default, **214** with `test-vectors`, **83** without default features,
+clippy 0/0, fmt clean, vectors current, and a release build with `test-vectors` still refused by
+the D8 `compile_error!`. `origin/main` is now an ancestor of the branch, so the pull request
+merges without conflicts.
