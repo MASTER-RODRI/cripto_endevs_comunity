@@ -210,3 +210,41 @@ ratchet landed, and CHANGELOG still said the v4 ratchet "is not implemented in t
 release". Both were written before the modules existed and nobody re-read them. Writing
 release documentation is, reliably, the cheapest way to find the claims the code
 outgrew.
+
+**D8 — ruling on T8: a feature-gated deterministic seam, never a hidden one.** The T8
+worker stopped before writing and reported that three of item 1's four vector groups cannot
+be produced by this crate at all: `initial_message` fills the ML-KEM encapsulation seed from
+`getrandom` (`src/pq/handshake.rs:815`), `SessionState::for_initiator` generates its first
+ratchet keypair (`src/pq/ratchet.rs:560-561`), and `receive_ratchet_step` generates the fresh
+keypair of every step's sending half (`:879`), while `to_raw`/`from_raw` stay `pub(crate)` by
+E23. So the only public path to a sending message key runs through an RNG, and any file
+pinning those bytes is unregenerable by construction. Stopping was correct; silently shipping
+the verifying half would have produced a file the crate cannot be shown to *emit*.
+
+The worker's own first option — always-compiled `#[doc(hidden)]` twins — is **rejected**. A
+caller that passes `[0u8; 32]` as the encapsulation seed, or a fixed ratchet key, breaks the
+session outright: deterministic KEM encapsulation is a total break of the PQ half, and a
+reused DH ratchet key is the same class of break as the 0.2.x nonce reuse this branch exists
+to fix. `#[doc(hidden)]` is not private.
+
+Ruled instead:
+
+- The three twins live behind a **non-default** cargo feature `test-vectors` and
+  `#[doc(hidden)]`. They are absent from every normal and release build, so no application
+  can reach them by accident.
+- Each public RNG path is a literal delegation to its twin — fill the seed, then call — so
+  conformance exercises the same code, not a second copy of it.
+- No secret getter is added anywhere. The twins *accept* key material; none of them returns
+  it, and the E23 prohibition on `rk`/chain-key/skipped-key accessors still stands.
+- Approved signatures: `handshake::initial_message_with_encapsulation_seed(initiator, bundle,
+  ephemeral, kem_seed: &[u8; 32])`,
+  `SessionState::for_initiator_with_ratchet_key(secrets, dh_s_sk: &X25519SecretKey)` and
+  `SessionState::receive_with_ratchet_key(&self, header, fresh: &X25519SecretKey)`.
+  `src/pq/handshake.rs`, `src/pq/ratchet.rs` and `Cargo.toml` (feature declaration and a
+  `[[example]] required-features` row) join the T8 edit surfaces.
+- The vector file ships every group. The default suite verifies the deterministic half; the
+  feature run verifies the sending-side bytes in both directions. A group that cannot run
+  must **fail loudly**, never skip: E5 exists in this log because a suite that never ran
+  reported green for months, and a feature-gated suite reproduces exactly that failure mode.
+- `docs/PROTOCOL.md` §10 must state which groups are pinned under the feature, which without
+  it, and the two exact commands.
