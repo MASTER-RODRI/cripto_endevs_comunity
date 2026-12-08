@@ -559,6 +559,35 @@ impl SessionState {
     /// chain until the responder answers with a header carrying a new `dh_pub`.
     pub fn for_initiator(secrets: &SessionSecrets) -> Result<Self, RatchetError> {
         let dh_s_sk = X25519SecretKey::generate().map_err(|_| RatchetError::EntropyUnavailable)?;
+        Self::for_initiator_from_ratchet_key(secrets, &dh_s_sk)
+    }
+
+    /// [`SessionState::for_initiator`] with the first ratchet keypair supplied by the caller.
+    ///
+    /// **Conformance only.** A fixed or reused DH ratchet key destroys forward secrecy and is the
+    /// same class of break as the static-key nonce reuse T1 fixed, so this exists only behind the
+    /// non-default `test-vectors` cargo feature and is deliberately not part of the documented
+    /// API (decision D8, `docs/PROTOCOL.md` §10).
+    ///
+    /// It accepts key material and returns none.
+    #[cfg(feature = "test-vectors")]
+    #[doc(hidden)]
+    pub fn for_initiator_with_ratchet_key(
+        secrets: &SessionSecrets,
+        dh_s_sk: &X25519SecretKey,
+    ) -> Result<Self, RatchetError> {
+        Self::for_initiator_from_ratchet_key(secrets, dh_s_sk)
+    }
+
+    /// The one implementation of `RatchetInitAlice`, shared by the public constructor and its
+    /// `test-vectors` twin so conformance exercises the same code (decision D8).
+    fn for_initiator_from_ratchet_key(
+        secrets: &SessionSecrets,
+        dh_s_sk: &X25519SecretKey,
+    ) -> Result<Self, RatchetError> {
+        // The state owns its ratchet secret and `X25519SecretKey` is deliberately not `Clone`,
+        // so the caller's key is copied and the copy is zeroized once it is owned.
+        let dh_s_sk = copy_secret(dh_s_sk);
         let dh_s_pub = dh_s_sk.public_bytes();
         let dh_r = *secrets.initial_ratchet_public();
 
@@ -668,6 +697,46 @@ impl SessionState {
     /// Nothing is committed here: call [`SessionState::commit`] once the message has
     /// authenticated.
     pub fn receive(&self, header: &Header) -> Result<PendingReceive, RatchetError> {
+        self.receive_with_fresh_key(header, || {
+            X25519SecretKey::generate().map_err(|_| RatchetError::EntropyUnavailable)
+        })
+    }
+
+    /// [`SessionState::receive`] with the ratchet step's fresh keypair supplied by the caller.
+    ///
+    /// **Conformance only.** A fixed DH ratchet key destroys forward secrecy, so this exists only
+    /// behind the non-default `test-vectors` cargo feature and is deliberately not part of the
+    /// documented API (decision D8, `docs/PROTOCOL.md` §10). It accepts key material and returns
+    /// none.
+    ///
+    /// The supplied key is used **only** when the header triggers a root-key step. For a cached
+    /// skipped key or a header on the current receiving chain it is ignored exactly as the
+    /// one-argument form ignores it, so the two paths cannot diverge on what they accept or
+    /// reject.
+    #[cfg(feature = "test-vectors")]
+    #[doc(hidden)]
+    pub fn receive_with_ratchet_key(
+        &self,
+        header: &Header,
+        fresh: &X25519SecretKey,
+    ) -> Result<PendingReceive, RatchetError> {
+        self.receive_with_fresh_key(header, || Ok(copy_secret(fresh)))
+    }
+
+    /// The one implementation of §6.2/§6.3/§6.1's receiving path, shared by [`Self::receive`]
+    /// and its `test-vectors` twin so conformance exercises the same code (decision D8).
+    ///
+    /// `fresh` is consulted only on the root-key path, and only when that path is taken: a
+    /// cached skipped key or a current-chain header never calls it, which is what keeps a
+    /// caller-supplied key from changing any other outcome.
+    fn receive_with_fresh_key<F>(
+        &self,
+        header: &Header,
+        fresh: F,
+    ) -> Result<PendingReceive, RatchetError>
+    where
+        F: FnOnce() -> Result<X25519SecretKey, RatchetError>,
+    {
         if header.n() == u32::MAX {
             return Err(RatchetError::MessageNumberOutOfRange);
         }
@@ -685,7 +754,7 @@ impl SessionState {
 
         match self.dh_r {
             Some(remote) if remote == *header.dh_pub() => self.receive_from_current_chain(header),
-            _ => self.receive_ratchet_step(header),
+            _ => self.receive_ratchet_step(header, fresh),
         }
     }
 
@@ -836,11 +905,31 @@ impl SessionState {
 
     /// Path 3 of [`SessionState::receive`]: a root-key ratchet step (§6.1).
     ///
+    /// `fresh` yields the ratchet keypair of this step's sending half. [`Self::receive`] supplies
+    /// a generator, its `test-vectors` twin supplies a caller-chosen key (decision D8), and the
+    /// key is asked for at exactly one point: after the replaced chain has been skipped and the
+    /// receiving DH computed, before the new chain's skip bound is checked.
+    ///
+    /// That position is the one the one-argument path has always drawn entropy at, and it is kept
+    /// deliberately: an `EntropyUnavailable` failure therefore still takes precedence only over
+    /// the checks that came after it, so making the key source injectable cannot change which
+    /// typed error a caller sees for any other failure. Concretely, `TooManySkippedMessages` on
+    /// the replaced chain and `NonContributoryKeyAgreement` on the receiving DH are reported
+    /// first, and only then an entropy failure; an over-large `n` on the opened chain is reported
+    /// after. The twins are then as boring as a seam can be: no observable ordering moves.
+    ///
     /// §6.3 bounds "one chain step" at [`MAX_SKIP`] skipped keys. A ratchet step skips on two
     /// chains — the remainder of the chain it replaces and the head of the chain it opens — and
     /// each is bounded separately, so one step can add at most `2 × MAX_SKIP` entries, which is
     /// exactly [`MAX_SKIPPED_KEYS`].
-    fn receive_ratchet_step(&self, header: &Header) -> Result<PendingReceive, RatchetError> {
+    fn receive_ratchet_step<F>(
+        &self,
+        header: &Header,
+        fresh: F,
+    ) -> Result<PendingReceive, RatchetError>
+    where
+        F: FnOnce() -> Result<X25519SecretKey, RatchetError>,
+    {
         let remote = *header.dh_pub();
         let mut added = Vec::new();
 
@@ -875,8 +964,9 @@ impl SessionState {
         let (intermediate_rk, ckr) = kdf_rk(&self.rk, &dh_recv)?;
         let intermediate_rk = Zeroizing::new(intermediate_rk);
 
-        // Sending chain: a fresh local ratchet keypair, plus the same peer key.
-        let fresh = X25519SecretKey::generate().map_err(|_| RatchetError::EntropyUnavailable)?;
+        // Sending chain: a fresh local ratchet keypair, plus the same peer key. This is the one
+        // point where the key source is consulted, at the position the baseline drew entropy at.
+        let fresh = fresh()?;
         let dh_s_pub = fresh.public_bytes();
         let dh_send = Zeroizing::new(diffie_hellman(&fresh, &remote)?);
         let (rk, cks) = kdf_rk(&intermediate_rk, &dh_send)?;
@@ -907,7 +997,7 @@ impl SessionState {
                 rk: Zeroizing::new(rk),
                 cks: Zeroizing::new(cks),
                 ckr: next_ck,
-                dh_s_sk: fresh,
+                dh_s_sk: copy_secret(&fresh),
                 dh_s_pub,
                 dh_r: remote,
                 pn: self.ns,
@@ -1105,6 +1195,18 @@ fn message_key_material(message_key: &[u8; X25519_KEY_BYTES]) -> Result<MessageK
     hkdf.expand(labels::RATCHET_MSGKEY, &mut expansion[..])
         .map_err(|_| RatchetError::KeyDerivationFailed)?;
     Ok(MessageKeys::from_expansion(&expansion))
+}
+
+/// Copies a ratchet secret so a state can own it.
+///
+/// `X25519SecretKey` is deliberately not `Clone`, so the only way to hand an owned key to a
+/// [`SessionState`] is byte-wise. The intermediate array is zeroized before returning, so the
+/// copy leaves no third representation behind.
+fn copy_secret(key: &X25519SecretKey) -> X25519SecretKey {
+    let mut bytes = key.to_bytes();
+    let owned = X25519SecretKey::from(bytes);
+    bytes.zeroize();
+    owned
 }
 
 /// One X25519 Diffie-Hellman, rejecting a non-contributory peer key.

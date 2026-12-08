@@ -19,6 +19,33 @@
 //! Everything here is gated behind the `pq` cargo feature, which is enabled by default;
 //! `--no-default-features` removes this module and the PQ dependencies entirely.
 //!
+//! # The `test-vectors` feature is conformance-only
+//!
+//! A second, non-default cargo feature, `test-vectors`, compiles three `#[doc(hidden)]`
+//! deterministic twins of functions that otherwise draw from `getrandom`:
+//! `handshake::initial_message_with_encapsulation_seed`,
+//! `ratchet::SessionState::for_initiator_with_ratchet_key` and
+//! `ratchet::SessionState::receive_with_ratchet_key`. They exist so that
+//! `tests/vectors/ratchet_v4.json` — the published test vectors of `docs/PROTOCOL.md` §10 — can
+//! pin the *sending* half of the protocol, which is otherwise unreproducible by construction.
+//!
+//! **It must never be enabled in a release build, a published artifact, or an application.**
+//! They are not `#[doc(hidden)]` conveniences but a real hazard: a caller that passes a fixed
+//! ML-KEM encapsulation seed breaks the post-quantum half of §5.1 outright, and a fixed or
+//! reused DH ratchet key is the same class of break as the static-key nonce reuse this crate
+//! already fixed. Deterministic twins are reachable only from the crate's own examples and tests.
+//!
+//! Each public RNG path is a literal delegation to its twin — fill the bytes, then call — so
+//! conformance exercises the same construction an application runs, not a second copy of it.
+//! The twins accept key material and return none: no secret getter is added by them, and the
+//! `pub(crate)` persistence seam of §7 stays `pub(crate)` (decision E23).
+//!
+//! ```text
+//! cargo test --test pq_vectors                          # deterministic half (default)
+//! cargo test --features test-vectors --test pq_vectors  # every group, sending half included
+//! cargo run --features test-vectors --example vectors   # regenerate the published vectors
+//! ```
+//!
 //! Rules that hold for every type in this module:
 //!
 //! - no `unsafe`, and no panic reachable from caller or network input: every length is
@@ -26,6 +53,19 @@
 //! - all secret material is zeroized on drop and redacted from `Debug`;
 //! - entropy comes from `getrandom` only (no `rand_core` coupling);
 //! - HKDF `info` strings are exactly the `CN4:` labels of [`labels`], never reused.
+
+// Decision D8 states that `test-vectors` must never reach a release build, and a comment is not
+// an enforcement mechanism. This turns that rule into a compile error: any non-debug profile that
+// enables the feature is refused outright, so a deterministic seam cannot be linked into a
+// published artifact or an application by accident.
+#[cfg(all(feature = "test-vectors", not(debug_assertions)))]
+compile_error!(
+    "the `test-vectors` feature is conformance-only (decision D8) and cannot be enabled in a \
+     release profile: it compiles deterministic twins that accept caller-supplied ML-KEM \
+     encapsulation randomness and ratchet keypairs, which breaks the post-quantum half of \
+     docs/PROTOCOL.md §5.1 outright and destroys the ratchet's forward secrecy. Conformance runs \
+     are debug-only — use `cargo test --features test-vectors`, never `--release`."
+);
 
 mod error;
 pub mod handshake;

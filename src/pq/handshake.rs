@@ -516,6 +516,9 @@ impl core::fmt::Debug for AcceptedInitial {
     }
 }
 
+/// Size of the ML-KEM-768 encapsulation randomness (§5.1): the FIPS 203 message `m`.
+const KEM_ENCAPSULATION_SEED_BYTES: usize = 32;
+
 /// Builds the initial message and the session secrets as the initiator (§5.1–§5.3).
 ///
 /// `ephemeral` MUST be freshly generated for this handshake and never reused. It is borrowed,
@@ -525,10 +528,51 @@ impl core::fmt::Debug for AcceptedInitial {
 /// verified parse, so a caller cannot hand over an unchecked one; the canonical re-check of
 /// `ik_kem` below is defence in depth, because this function must not encapsulate to a key a
 /// permissive producer could have published (§3.2).
+///
+/// The ML-KEM encapsulation seed of §5.1 comes from the operating-system entropy source, exactly
+/// as §1 requires. This is the only non-deterministic step of the handshake; the deterministic
+/// twin below takes that seed from its caller and exists only for the published test vectors.
 pub fn initial_message(
     initiator: &Identity,
     bundle: &PreKeyBundle,
     ephemeral: &X25519SecretKey,
+) -> Result<(InitialMessage, SessionSecrets), HandshakeError> {
+    let mut kem_seed = [0u8; KEM_ENCAPSULATION_SEED_BYTES];
+    getrandom::fill(&mut kem_seed).map_err(|_| HandshakeError::EntropyUnavailable)?;
+    let result = initial_message_inner(initiator, bundle, ephemeral, &kem_seed);
+    kem_seed.zeroize();
+    result
+}
+
+/// [`initial_message`] with the ML-KEM encapsulation seed supplied by the caller.
+///
+/// **Conformance only.** Deterministic encapsulation is a total break of the post-quantum half
+/// of §5.1: a caller that passes a fixed seed, or `[0u8; 32]`, produces a session whose KEM
+/// contribution is the same every time. The function therefore exists only behind the
+/// non-default `test-vectors` cargo feature, which no release build enables, and is deliberately
+/// not part of the documented API. `docs/PROTOCOL.md` §10 and decision D8 record why it exists.
+///
+/// It accepts key material and returns none: no secret getter is added by it.
+#[cfg(feature = "test-vectors")]
+#[doc(hidden)]
+pub fn initial_message_with_encapsulation_seed(
+    initiator: &Identity,
+    bundle: &PreKeyBundle,
+    ephemeral: &X25519SecretKey,
+    kem_seed: &[u8; KEM_ENCAPSULATION_SEED_BYTES],
+) -> Result<(InitialMessage, SessionSecrets), HandshakeError> {
+    initial_message_inner(initiator, bundle, ephemeral, kem_seed)
+}
+
+/// The one implementation of §5.1–§5.3 on the initiator side.
+///
+/// Both [`initial_message`] and its `test-vectors` twin call this, so conformance exercises the
+/// same construction the application does rather than a second copy of it (decision D8).
+fn initial_message_inner(
+    initiator: &Identity,
+    bundle: &PreKeyBundle,
+    ephemeral: &X25519SecretKey,
+    kem_seed: &[u8; KEM_ENCAPSULATION_SEED_BYTES],
 ) -> Result<(InitialMessage, SessionSecrets), HandshakeError> {
     validate_encapsulation_key(bundle.ik_kem())?;
 
@@ -551,7 +595,7 @@ pub fn initial_message(
         None => false,
     };
 
-    let (kem_ct, ss_kem) = encapsulate(&responder_kem)?;
+    let (kem_ct, ss_kem) = encapsulate(&responder_kem, kem_seed)?;
     material.ss_kem = ss_kem;
 
     let sk = Zeroizing::new(key_schedule(&mut material, with_opk)?);
@@ -794,12 +838,15 @@ fn confirmation_nonce(k_conf: &[u8; 32]) -> Result<[u8; CONFIRMATION_NONCE_BYTES
 
 /// §5.1 `(ct_kem, ss_kem) = ML-KEM-768.encapsulate(B.ik_kem)`.
 ///
-/// The encapsulation randomness comes from `getrandom` directly, so a failed entropy source is
-/// a typed error instead of the panic inside `Encapsulate::encapsulate`, which wraps the
-/// system RNG in `UnwrapErr`. `encapsulate_deterministic` with 32 uniformly random bytes is
-/// exactly what that method does internally.
+/// `encapsulate_deterministic` with 32 uniformly random bytes is exactly what
+/// `Encapsulate::encapsulate` does internally, except that it wraps the system RNG in
+/// `UnwrapErr` and panics when entropy fails. Taking the seed as a parameter therefore buys two
+/// things at once: a failed entropy source is a typed error instead of a panic, and the
+/// published test vectors can pin the resulting bytes (decision D8). §5.1's security rests on
+/// the seed being unpredictable, which [`initial_message`] guarantees.
 fn encapsulate(
     encapsulation_key: &[u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
+    seed: &[u8; KEM_ENCAPSULATION_SEED_BYTES],
 ) -> Result<
     (
         [u8; ML_KEM_768_CIPHERTEXT_BYTES],
@@ -811,11 +858,9 @@ fn encapsulate(
     let ek = EncapsulationKey::<MlKem768>::new(&encoded)
         .map_err(|_| HandshakeError::InvalidEncapsulationKey)?;
 
-    let mut seed = [0u8; 32];
-    getrandom::fill(&mut seed).map_err(|_| HandshakeError::EntropyUnavailable)?;
-    let mut message: ml_kem::B32 = seed.into();
-    seed.zeroize();
-
+    // A copy is taken because `encapsulate_deterministic` consumes the message and it must be
+    // zeroized here; the caller's seed stays theirs.
+    let mut message: ml_kem::B32 = (*seed).into();
     let (ciphertext, mut shared) = ek.encapsulate_deterministic(&message);
     message.zeroize();
     let ciphertext: [u8; ML_KEM_768_CIPHERTEXT_BYTES] = ciphertext.into();
