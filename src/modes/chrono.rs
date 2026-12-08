@@ -282,6 +282,13 @@ impl ChronoMeshNode {
             return Err(Error::VersionNoSoportada(packet.version));
         }
 
+        // Auto-reflexión: emisor y receptor comparten `node_id`, así que la clave y el nonce
+        // derivados coinciden y un paquete reflejado se autenticaría a sí mismo. Se rechaza por
+        // origen: la derivación no puede separar direcciones sin conocer al par en el sellado.
+        if packet.node_id == self.node_id {
+            return Err(Error::Autenticacion);
+        }
+
         if now_ms.abs_diff(packet.timestamp_ms) > self.max_time_drift_ms {
             return Err(Error::TiempoExpiradoOInvalido);
         }
@@ -351,6 +358,11 @@ impl ChronoMeshNode {
             return Err(Error::VersionNoSoportada(packet.version));
         }
 
+        // NOTA: aquí NO se rechaza `packet.node_id == self.node_id`, a diferencia de
+        // `open_realtime`. Esta ruta existe justamente para releer los registros que el propio nodo
+        // escribió, y un nodo reiniciado con su mismo `node_id` debe poder abrir su propio WAL tras
+        // un apagón. El paquete lo elige quien llama, no un atacante en la red, así que la
+        // auto-reflexión no aplica: no hay forma de inyectarlo en el flujo en vivo por acá.
         let internal_aad = build_internal_aad_v3(
             packet.flags,
             packet.node_id,
@@ -388,8 +400,15 @@ impl ChronoMeshNode {
     }
 
     /// Exporta el estado completo del nodo `ChronoMeshNode` (época, secuencia, ventanas anti-replay
-    /// de todos los pares y el SHA-256 multiconjunto) cifrado con `wrap_key`.
+    /// de todos los pares y el hash de integridad de multiconjunto) cifrado con `wrap_key`.
     /// Compatible directamente con `DualSlotContainer::commit_state`.
+    ///
+    /// Ese hash de multiconjunto es el XOR de un digest SHA-256 por paquete: **no es un MAC ni una
+    /// cadena**, y por construcción es insensible al orden y auto-cancelable (dos paquetes idénticos
+    /// se anulan entre sí). Sirve para comparar qué paquetes vieron dos nodos, no para probar que no
+    /// se perdió ninguno: perder una de las dos copias de un paquete repetido deja el mismo valor, y
+    /// cualquiera puede recomputarlo. Quien necesite esa prueba necesita la cadena del WAL o un ancla
+    /// monotónica fuera del archivo.
     pub fn export_checkpoint(&self, wrap_key: &[u8; 32]) -> Result<Vec<u8>, Error> {
         let guard = self.rx_state.lock().map_err(|_| Error::Cifrado)?;
         let peer_count = u32::try_from(guard.peers.len()).map_err(|_| Error::AadDemasiadoLargo)?;
@@ -443,9 +462,11 @@ impl ChronoMeshNode {
         Ok(out)
     }
 
-    /// Restaura el estado de un `ChronoMeshNode` desde un checkpoint cifrado tras un apagón,
-    /// incrementando automáticamente su `epoch` para garantizar que ninguna escritura futura
-    /// pueda colisionar con paquetes emitidos antes del corte eléctrico.
+    /// Restaura el estado de un `ChronoMeshNode` desde un checkpoint cifrado tras un apagón y sube la
+    /// época a `max(época_actual, época_del_checkpoint + 1)`, de modo que lo que este nodo escriba
+    /// después del restore no reutilice la época del checkpoint. No es una garantía global de
+    /// no-colisión: `boot_epoch` lo elige quien llama, y un checkpoint viejo —o un reinicio que no
+    /// restaura nada— vuelve a emitir tuplas `(node_id, época, secuencia)` ya usadas.
     pub fn restore_checkpoint(&self, bytes: &[u8], wrap_key: &[u8; 32]) -> Result<(), Error> {
         if bytes.len() < 4 + 1 + NONCE_LEN + TAG_LEN
             || &bytes[..4] != MESH_STATE_MAGIC
@@ -523,7 +544,10 @@ impl ChronoMeshNode {
         raw.zeroize();
 
         // Al restaurar tras un apagón, avanzamos a `saved_epoch + 1` (o mantenemos el mayor) y
-        // continuamos desde `saved_tx_seq` para eliminar 100 % el riesgo de colisión de secuencias no volcadas.
+        // continuamos desde `saved_tx_seq`. Las secuencias emitidas después del export no viajaron
+        // en el checkpoint y se vuelven a usar: lo que evita repetir la tupla (clave, nonce) es el
+        // salto de época, y solo respecto de los paquetes escritos en la época del checkpoint. Un
+        // checkpoint viejo, o un reinicio que no restaura, vuelve a la misma tupla.
         let new_epoch = self
             .epoch
             .load(Ordering::Acquire)

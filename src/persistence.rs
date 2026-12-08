@@ -1,6 +1,6 @@
-//! Motor de Persistencia Resiliente a Apagones (`Crash-Proof Dual-Slot Superblock` + `ChronoVault WAL`).
+//! Motor de Persistencia con Recuperación ante Apagones (`Crash-Recovery Dual-Slot Superblock` + `ChronoVault WAL`).
 //!
-//! Diseñado como si nuestra supervivencia dependiera de no perder ni corromper un solo bit:
+//! Diseñado para no perder ni corromper el estado cuando el proceso muere a mitad de una escritura:
 //!
 //! 1. **Persistencia de Estado `CryptoNugget` y `ChronoMeshNode` (Snapshots Cifrados AEAD):**
 //!    Exporta e importa el estado criptográfico completo (incluyendo acumuladores SHA-256 y ventanas anti-replay).
@@ -19,7 +19,7 @@
 //!    - Si un atacante intenta borrar un registro intermedio, reordenar dos registros o modificar 1 bit en disco,
 //!      la cadena SHA-256 se rompe inmediatamente (`Error::IntegridadContextoCorrupta`).
 //!    - Si ocurre un apagón a mitad de la escritura del último bloque en disco, `ChronoWalJournal::recover_from_bytes`
-//!      verifica toda la cadena desde el génesis, rescata el 100 % de los paquetes completos y devuelve el offset
+//!      verifica toda la cadena desde el génesis, rescata todos los frames completos anteriores al corte y devuelve el offset
 //!      exacto para truncar los bytes huérfanos del corte de luz (`WalRecoveryReport`).
 
 use std::fs::{self, File, OpenOptions};
@@ -41,8 +41,22 @@ const MAGIC_WAL_FRAME: &[u8; 4] = b"CNWL";
 
 const SNAPSHOT_VERSION_V1: u8 = 1;
 const SNAPSHOT_VERSION_V2: u8 = 2;
+/// Snapshot v3: same field layout as v2, but the epoch semantics changed -- `export_state` no
+/// longer bumps the epoch and resuming does, so the version byte tells a reader which rule applies.
+/// Without that split, a node using the new rule would restore one epoch ahead of a 0.2.x peer.
+const SNAPSHOT_VERSION_V3: u8 = 3;
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
+/// Bytes of a sealed slot that precede its ciphertext: the generation and the nonce.
+const SEALED_SLOT_HEADER_LEN: usize = 8 + NONCE_LEN;
+/// Bytes a sealed slot adds on top of its payload: the header plus the GCM tag, so a slot sealing
+/// an `n`-byte payload is exactly `SEALED_SLOT_OVERHEAD + n` bytes long. Not the size of a write
+/// that ends in a ciphertext: for that one use `SEALED_SLOT_HEADER_LEN`, or the tag is counted
+/// twice.
+const SEALED_SLOT_OVERHEAD: usize = SEALED_SLOT_HEADER_LEN + TAG_LEN;
+/// Bytes of a dual-slot blob that are not slot bodies: `MAGIC_DUAL`, both generations and both
+/// length prefixes (`to_bytes`).
+const DUAL_BLOB_OVERHEAD: usize = 4 + 8 + 4 + 8 + 4;
 const MIN_SNAPSHOT_LEN: usize = MAGIC_CNST.len() + 1 + NONCE_LEN + TAG_LEN;
 
 // ============================================================================
@@ -52,12 +66,13 @@ const MIN_SNAPSHOT_LEN: usize = MAGIC_CNST.len() + 1 + NONCE_LEN + TAG_LEN;
 impl CryptoNugget {
     /// Exporta un snapshot cifrado y autenticado del estado del canal ordenado (Formato v2 con SHA-256).
     pub fn export_state(&mut self, wrap: &[u8; 32]) -> Result<Vec<u8>, Error> {
-        self.epoch = self.epoch.checked_add(1).ok_or(Error::Cifrado)?;
-
+        // Exportar NO avanza el epoch: exportar es observar el estado, no hacerlo avanzar.
+        // Avanzarlo aquí dejaba al peer permanentemente rechazado tras dos exports sin recepción
+        // intermedia, porque el receptor solo acepta las épocas {E, E+1}.
         let mut state = encode_state_v2(self)?;
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(wrap));
         let nonce_ga = Aes256Gcm::generate_nonce(&mut OsRng);
-        let aad = snapshot_aad(SNAPSHOT_VERSION_V2, &self.context)?;
+        let aad = snapshot_aad(SNAPSHOT_VERSION_V3, &self.context)?;
         let ciphertext = cipher
             .encrypt(
                 &nonce_ga,
@@ -74,19 +89,35 @@ impl CryptoNugget {
 
         let mut out = Vec::with_capacity(MIN_SNAPSHOT_LEN + ciphertext.len() - TAG_LEN);
         out.extend_from_slice(MAGIC_CNST);
-        out.push(SNAPSHOT_VERSION_V2);
+        out.push(SNAPSHOT_VERSION_V3);
         out.extend_from_slice(nonce_ga.as_slice());
         out.extend_from_slice(&ciphertext);
         Ok(out)
     }
 
     /// Importa un snapshot cifrado (acepta v1 y v2) y lo deja bloqueado hasta `mark_resumed()`.
+    /// No aplica cota anti-rollback; para eso usá [`Self::import_state_monotonic`].
     pub fn import_state(bytes: &[u8], wrap: &[u8; 32], context: &[u8]) -> Result<Self, Error> {
+        Self::import_state_monotonic(bytes, wrap, context, 0)
+    }
+
+    /// Importa un snapshot exigiendo que la época restaurada quede estrictamente por encima de
+    /// `min_epoch`. Pasá el último epoch que ya aceptaste para bloquear un rollback: reimportar un
+    /// snapshot viejo queda rechazado.
+    pub fn import_state_monotonic(
+        bytes: &[u8],
+        wrap: &[u8; 32],
+        context: &[u8],
+        min_epoch: u64,
+    ) -> Result<Self, Error> {
         if bytes.len() < MIN_SNAPSHOT_LEN || &bytes[..4] != MAGIC_CNST {
             return Err(Error::PaqueteCorrupto);
         }
         let version = bytes[4];
-        if version != SNAPSHOT_VERSION_V1 && version != SNAPSHOT_VERSION_V2 {
+        if version != SNAPSHOT_VERSION_V1
+            && version != SNAPSHOT_VERSION_V2
+            && version != SNAPSHOT_VERSION_V3
+        {
             return Err(Error::VersionNoSoportada(version));
         }
 
@@ -106,7 +137,28 @@ impl CryptoNugget {
 
         let decoded = decode_state(version, &plaintext, context);
         plaintext.zeroize();
-        decoded
+        let mut restored = decoded?;
+
+        // The epoch rule is bound to the snapshot VERSION, not to the reader.
+        //
+        // v1/v2 were written by 0.2.x, whose `export_state` bumped the epoch. Such a snapshot
+        // therefore already carries a post-export epoch; adding one more here would place the
+        // node an epoch ahead of any 0.2.x peer, which accepts only {E, E+1}, and deadlock the
+        // channel in both directions. They are restored verbatim, exactly as 0.2.x did.
+        //
+        // v3 is written by this version, which does not bump on export. Resuming is what
+        // advances the epoch, so `saved + 1` gives exactly one increment per state generation.
+        if version >= SNAPSHOT_VERSION_V3 {
+            restored.epoch = restored.epoch.checked_add(1).ok_or(Error::Cifrado)?;
+
+            // `min_epoch` is the epoch a previous import returned (post-increment). Anything at
+            // or below it is a rollback. Legacy v1/v2 snapshots predate this rule and keep their
+            // old behaviour; a caller that needs rollback protection must re-seal them as v3.
+            if restored.epoch <= min_epoch {
+                return Err(Error::Autenticacion);
+            }
+        }
+        Ok(restored)
     }
 
     /// Confirma explícitamente que el operador acepta reanudar desde snapshot.
@@ -141,7 +193,8 @@ fn encode_state_v2(nugget: &CryptoNugget) -> Result<Vec<u8>, Error> {
 }
 
 fn decode_state(version: u8, bytes: &[u8], expected_context: &[u8]) -> Result<CryptoNugget, Error> {
-    let fixed_len = if version == SNAPSHOT_VERSION_V2 {
+    // v2 and v3 carry the two transcript hashes; v1 does not.
+    let fixed_len = if version >= SNAPSHOT_VERSION_V2 {
         32 + 32 + 8 + 8 + 8 + 32 + 32 + 4
     } else {
         32 + 32 + 8 + 8 + 8 + 4
@@ -160,7 +213,7 @@ fn decode_state(version: u8, bytes: &[u8], expected_context: &[u8]) -> Result<Cr
     let rx_seq = u64::from_be_bytes(bytes[72..80].try_into().unwrap());
     let epoch = u64::from_be_bytes(bytes[80..88].try_into().unwrap());
 
-    let (tx_hash, rx_hash, len_offset) = if version == SNAPSHOT_VERSION_V2 {
+    let (tx_hash, rx_hash, len_offset) = if version >= SNAPSHOT_VERSION_V2 {
         let mut th = [0u8; 32];
         let mut rh = [0u8; 32];
         th.copy_from_slice(&bytes[88..120]);
@@ -197,8 +250,12 @@ fn decode_state(version: u8, bytes: &[u8], expected_context: &[u8]) -> Result<Cr
 // 2. SUPERBLOQUE DE DOBLE RANURA (`DualSlotContainer`) ANTI-APAGONES
 // ============================================================================
 
-/// Contenedor transaccional A/B en memoria/disco que garantiza supervivencia ante un apagón
-/// ocurrido en el instante exacto en que se está escribiendo el estado en almacenamiento.
+/// Contenedor transaccional A/B en memoria/disco pensado para un apagón ocurrido en el instante
+/// exacto en que se está escribiendo el estado en almacenamiento: cada escritura va a la ranura más
+/// vieja, así que la última generación válida queda intacta y `recover_latest_valid` vuelve a ella.
+///
+/// Eso cubre el corte de energía, no un rollback del archivo: lo que este contenedor no resuelve
+/// está enumerado en [`Self::recover_latest_valid`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DualSlotContainer {
     pub generation_a: u64,
@@ -224,13 +281,10 @@ impl DualSlotContainer {
     }
 
     /// Sella un payload de estado dentro de la ranura más antigua (sin tocar la última ranura válida).
-    /// Así, si el servidor se apaga a mitad del volcado a disco, la otra ranura permanece 100 % íntegra.
+    /// Así, si el servidor se apaga a mitad del volcado a disco, la otra ranura —la última
+    /// confirmada— no se está tocando y queda intacta.
     pub fn commit_state(&mut self, payload: &[u8], wrap_key: &[u8; 32]) -> Result<u64, Error> {
-        let next_gen = self
-            .generation_a
-            .max(self.generation_b)
-            .checked_add(1)
-            .ok_or(Error::Cifrado)?;
+        let next_gen = self.next_generation()?;
 
         let sealed = Self::seal_slot(next_gen, payload, wrap_key)?;
 
@@ -244,31 +298,76 @@ impl DualSlotContainer {
         Ok(next_gen)
     }
 
+    /// Generación que [`Self::commit_state`] asignaría a continuación. Pura: no muta nada.
+    fn next_generation(&self) -> Result<u64, Error> {
+        self.generation_a
+            .max(self.generation_b)
+            .checked_add(1)
+            .ok_or(Error::Cifrado)
+    }
+
+    /// Longitud exacta que devolvería [`Self::to_bytes`] después del próximo
+    /// [`Self::commit_state`] con un payload de `payload_len` bytes, **calculada sin mutar el
+    /// contenedor**.
+    ///
+    /// Existe porque `commit_state` es el único paso que mueve una generación, y un llamador que
+    /// debe dimensionar su buffer antes de recibir los bytes (la exportación FFI,
+    /// `cn_mesh_export_dualslot_state`) necesita rechazar el buffer insuficiente *antes* de ese
+    /// commit: con un `-16` nada se mueve y el mismo llamado puede reintentarse.
+    ///
+    /// `commit_state` sella en la ranura más vieja y `to_bytes` enmarca las dos, así que el
+    /// resultado es `DUAL_BLOB_OVERHEAD + SEALED_SLOT_OVERHEAD + payload_len` más la ranura que el
+    /// commit deja intacta. Las tres constantes son las mismas que usan `seal_slot` y `to_bytes`,
+    /// de modo que la cuenta no puede separarse del formato real.
+    pub(crate) fn blob_len_after_commit(&self, payload_len: usize) -> Result<usize, Error> {
+        let sealed = SEALED_SLOT_OVERHEAD
+            .checked_add(payload_len)
+            .ok_or(Error::AadDemasiadoLargo)?;
+        let untouched = if self.generation_a <= self.generation_b {
+            self.slot_b.len()
+        } else {
+            self.slot_a.len()
+        };
+        DUAL_BLOB_OVERHEAD
+            .checked_add(sealed)
+            .and_then(|total| total.checked_add(untouched))
+            .ok_or(Error::AadDemasiadoLargo)
+    }
+
     /// Intenta recuperar la generación más reciente. Si la ranura más reciente se corrompió por un
     /// apagón a mitad de escritura, hace fallback automático e inmediato a la ranura anterior.
+    ///
+    /// La selección usa la generación **autenticada dentro de cada ranura**, nunca los contadores
+    /// del encabezado del contenedor: esos van fuera del AEAD y un atacante con escritura en disco
+    /// podía falsearlos para forzar el fallback a una ranura vieja.
+    ///
+    /// Lo que esto **no** resuelve: reemplazar el contenedor entero por uno más viejo, corromper
+    /// el prefijo de generación de la ranura nueva (el fallback ante corrupción es intencional), o
+    /// borrar la ranura nueva. Para eso hace falta un ancla monotónica fuera de este archivo, del
+    /// lado de quien persiste.
     pub fn recover_latest_valid(&self, wrap_key: &[u8; 32]) -> Result<(u64, Vec<u8>), Error> {
-        let primary_first = if self.generation_a >= self.generation_b {
-            [
-                (&self.slot_a, self.generation_a),
-                (&self.slot_b, self.generation_b),
-            ]
-        } else {
-            [
-                (&self.slot_b, self.generation_b),
-                (&self.slot_a, self.generation_a),
-            ]
-        };
-
-        for (slot_bytes, expected_gen) in primary_first {
-            if !slot_bytes.is_empty()
-                && expected_gen > 0
-                && let Ok((gen_val, data)) = Self::open_slot(slot_bytes, wrap_key)
-                && gen_val == expected_gen
-            {
-                return Ok((gen_val, data));
+        let mut valid: Vec<(u64, Vec<u8>)> = Vec::new();
+        for slot_bytes in [&self.slot_a, &self.slot_b] {
+            if slot_bytes.is_empty() {
+                continue;
+            }
+            if let Ok(entry) = Self::open_slot(slot_bytes, wrap_key) {
+                valid.push(entry);
             }
         }
-        Err(Error::PaqueteCorrupto)
+
+        let best_idx = valid
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (generation, _))| *generation)
+            .map(|(idx, _)| idx)
+            .ok_or(Error::PaqueteCorrupto)?;
+
+        let (generation, data) = valid.swap_remove(best_idx);
+        for (_, mut discarded) in valid {
+            discarded.zeroize();
+        }
+        Ok((generation, data))
     }
 
     /// Serializa ambas ranuras A y B en un único buffer listo para guardarse en disco o BD.
@@ -276,7 +375,8 @@ impl DualSlotContainer {
         let len_a = u32::try_from(self.slot_a.len()).map_err(|_| Error::AadDemasiadoLargo)?;
         let len_b = u32::try_from(self.slot_b.len()).map_err(|_| Error::AadDemasiadoLargo)?;
 
-        let mut out = Vec::with_capacity(4 + 8 + 4 + self.slot_a.len() + 8 + 4 + self.slot_b.len());
+        let mut out =
+            Vec::with_capacity(DUAL_BLOB_OVERHEAD + self.slot_a.len() + self.slot_b.len());
         out.extend_from_slice(MAGIC_DUAL);
         out.extend_from_slice(&self.generation_a.to_be_bytes());
         out.extend_from_slice(&len_a.to_be_bytes());
@@ -347,7 +447,7 @@ impl DualSlotContainer {
             )
             .map_err(|_| Error::Cifrado)?;
 
-        let mut out = Vec::with_capacity(8 + NONCE_LEN + ciphertext.len());
+        let mut out = Vec::with_capacity(SEALED_SLOT_HEADER_LEN + ciphertext.len());
         out.extend_from_slice(&generation.to_be_bytes());
         out.extend_from_slice(nonce_ga.as_slice());
         out.extend_from_slice(&ciphertext);
@@ -355,7 +455,7 @@ impl DualSlotContainer {
     }
 
     fn open_slot(slot_bytes: &[u8], wrap_key: &[u8; 32]) -> Result<(u64, Vec<u8>), Error> {
-        if slot_bytes.len() < 8 + NONCE_LEN + TAG_LEN {
+        if slot_bytes.len() < SEALED_SLOT_OVERHEAD {
             return Err(Error::PaqueteCorrupto);
         }
         let generation = u64::from_be_bytes(slot_bytes[..8].try_into().unwrap());

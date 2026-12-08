@@ -1,0 +1,276 @@
+# Continuous integration for cripto_endevs_comunity.
+#
+# Every job below exists to enforce an invariant this repository already claims in prose
+# (README.md "Testing & CI", docs/PROTOCOL.md §10, Cargo.toml). If a job is removed, the claim
+# it enforces must be removed with it: a claim nobody checks is the failure mode this file was
+# written to end.
+#
+# Toolchains -- two spellings, deliberately:
+#   * `dtolnay/rust-toolchain@stable`  -> CURRENT STABLE, moves with every Rust release.
+#   * `dtolnay/rust-toolchain@1.95.0`  -> the pinned MSRV. `Cargo.toml` declares
+#     `rust-version = "1.95"` and `edition = "2024"`, so this leg is the one that fails if the
+#     crate ever starts needing a newer compiler than it advertises.
+# As of this commit those two resolve to the same compiler (1.95.0). That is expected: the gap
+# opens by itself the next time a Rust release lands, and the MSRV leg is what will notice.
+#
+# Action version pinning is consistent on purpose: `actions/checkout@v4` to fetch the tree and
+# `dtolnay/rust-toolchain` to install the compiler, never a mix with hand-written `rustup` steps.
+# `Swatinem/rust-cache@v2` is attached only to jobs that compile: this crate builds `ml-kem`
+# (a ~600 KiB-a-month-of-CI-sized dependency tree), while `fmt` compiles nothing.
+#
+# NOTE: every cargo command below passes `--locked`, so a stale or hand-edited `Cargo.lock` fails
+# the build loudly instead of silently resolving to newer dependencies than the ones anyone tested.
+# The one exception is `cargo fmt --all -- --check`: cargo-fmt parses its own arguments and rejects
+# the flag outright (`error: unexpected argument '--locked' found`, usage
+# `cargo fmt --all [-- <rustfmt_options>...]`), and rustfmt reads no lockfile and compiles nothing,
+# so there is nothing there for `--locked` to protect.
+#
+# What each job catches that no other job catches, written down so a later reader does not delete a
+# "duplicate":
+#   fmt           - formatting. Nothing else runs rustfmt.
+#   clippy        - lints under `-D warnings` in both feature configurations. Nothing else runs
+#                   clippy; `test` compiles the same targets but fails on assertions, not warnings.
+#   test          - the assertions themselves, three feature configurations x two operating systems.
+#                   Nothing else runs the suite.
+#   msrv          - the pinned compiler. TODAY THIS OVERLAPS `test`/`clippy` on stable, because
+#                   current stable happens to be 1.95.0, the declared MSRV. It stops overlapping by
+#                   itself on the next Rust release, and is then the only job that can fail for an
+#                   MSRV-only reason. That is the point of keeping it, not an oversight.
+#   vectors       - mostly overlaps `test --features test-vectors`, which already fails whenever
+#                   the committed JSON and the crate disagree. What only this job catches is a
+#                   BYTE difference that still parses and still verifies: key order, whitespace,
+#                   escaping. That is not hypothetical - it is how a duplicate-key defect shipped
+#                   green before the vector reader learned to refuse duplicate keys
+#                   (odd/tasks/pq-double-ratchet.md, E33).
+#   release-guard - the release profile. Nothing else compiles `--release`, so a conformance seam
+#                   that leaked into a release artifact would pass every other job.
+#   doc           - rustdoc lints. Nothing else runs rustdoc with warnings denied.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Read-only by default. No job here needs to write to the repository, so keep the token useless
+# to anything that might try.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ---------------------------------------------------------------------------------------------
+  # Formatting. Cheapest job in the file and the one that stops the most noise from ever reaching
+  # a review: `cargo fmt --all -- --check` is the exact command the README tells contributors to
+  # run. No cache: rustfmt does not compile anything.
+  # ---------------------------------------------------------------------------------------------
+  fmt:
+    name: fmt (rustfmt --check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: cargo fmt --all -- --check
+        run: cargo fmt --all -- --check
+
+  # ---------------------------------------------------------------------------------------------
+  # Lints, in both feature configurations, on Linux and Windows.
+  #
+  # `--all-features` turns on `pq` *and* `test-vectors`. That is deliberate and it is safe here:
+  # `test-vectors` is only refused in a non-debug profile (src/pq/mod.rs:62 gates the
+  # `compile_error!` on `all(feature = "test-vectors", not(debug_assertions))`), and `cargo
+  # clippy` builds the dev profile, where `debug_assertions` is on. Verified locally on the
+  # commit this file was added in: exit 0. `cargo clippy --release --all-features` would NOT be
+  # allowed, and nothing here does that.
+  #
+  # Windows is in the matrix because this crate also ships a `cdylib`/`staticlib` C ABI
+  # (src/ffi.rs) that Windows consumers link against, so a Windows-only lint or build break is
+  # a real regression rather than a hypothetical one.
+  # ---------------------------------------------------------------------------------------------
+  clippy:
+    name: clippy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy-${{ matrix.os }}
+      - name: cargo clippy --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - name: cargo clippy --all-targets --no-default-features --locked -- -D warnings
+        run: cargo clippy --all-targets --no-default-features --locked -- -D warnings
+
+  # ---------------------------------------------------------------------------------------------
+  # The test suite, once per feature configuration, so one configuration failing cannot hide the
+  # other two. `fail-fast: false` is the load-bearing part: with the default `true`, a red
+  # `--no-default-features` job would cancel the still-running `test-vectors` legs and the run
+  # would report one failure where there were three.
+  #
+  # Expected counts on this commit (measured, not assumed):
+  #   cargo test                            -> 210 passed
+  #   cargo test --features test-vectors    -> 211 passed
+  #   cargo test --no-default-features      ->  80 passed
+  # No job asserts those numbers. A count assertion is a test that rots every time someone adds
+  # a test; the suite's own assertions are what must hold, and `cargo test` already fails if any
+  # of them does.
+  # ---------------------------------------------------------------------------------------------
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.configuration.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+        configuration:
+          - name: default
+            args: ""
+          - name: test-vectors
+            args: --features test-vectors
+          - name: no-default-features
+            args: --no-default-features
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-${{ matrix.configuration.name }}
+      - name: cargo test --locked ${{ matrix.configuration.args }}
+        run: cargo test --locked ${{ matrix.configuration.args }}
+
+  # ---------------------------------------------------------------------------------------------
+  # The pinned MSRV from `Cargo.toml` (`rust-version = "1.95"`, edition 2024). This is a
+  # `cargo check` rather than a `cargo test` on purpose: the question is "does this crate still
+  # compile on the compiler it claims", and duplicating the whole test matrix on an older toolchain
+  # would only re-answer a question three other jobs already answer. `--all-targets` still forces
+  # the test and example targets to compile, so a `1.95`-only syntax error in `tests/` is caught.
+  # ---------------------------------------------------------------------------------------------
+  msrv:
+    name: MSRV 1.95.0 (Cargo.toml rust-version)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv-1.95.0
+      - name: cargo check --all-targets --all-features --locked (MSRV 1.95.0)
+        run: cargo check --all-targets --all-features --locked
+      - name: cargo check --all-targets --no-default-features --locked (MSRV 1.95.0)
+        run: cargo check --all-targets --no-default-features --locked
+
+  # ---------------------------------------------------------------------------------------------
+  # The published conformance vectors of docs/PROTOCOL.md §10 must stay a description of what the
+  # implementation does. `--check` regenerates in memory and compares; a one-byte drift in
+  # `tests/vectors/ratchet_v4.json` — or a code change that alters any pinned output without
+  # regenerating the file — fails here rather than shipping.
+  # ---------------------------------------------------------------------------------------------
+  vectors:
+    name: published vectors are current
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: vectors
+      - name: cargo run --features test-vectors --example vectors --locked -- --check
+        run: cargo run --features test-vectors --example vectors --locked -- --check
+
+  # ---------------------------------------------------------------------------------------------
+  # The release guard: decision D8 says the `test-vectors` seam must never reach a release build,
+  # and src/pq/mod.rs:62 enforces that with a `compile_error!`. A job that inverts an exit code is
+  # easy to get subtly wrong, so this one distinguishes three outcomes and says which happened:
+  #
+  #   1. the build SUCCEEDS              -> the guard is broken; fail the job, loudly.
+  #   2. the build fails, wrong reason   -> the guard proved nothing (network, toolchain, a real
+  #                                         compile error elsewhere); fail the job, loudly.
+  #   3. the build fails with the D8 text -> the guard held; continue to the positive control.
+  #
+  # The positive control (`cargo build --release --lib`, which MUST succeed) is a separate step,
+  # so a red run tells you immediately which of the two legs broke.
+  # ---------------------------------------------------------------------------------------------
+  release-guard:
+    name: release build refuses the test-vectors seam
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-guard
+      - name: "negative control: cargo build --release --lib --features test-vectors MUST fail"
+        shell: bash
+        run: |
+          set -uo pipefail
+          log="$(mktemp)"
+          if cargo build --release --lib --features test-vectors --locked 2>&1 | tee "$log"; then
+            echo "::error title=Release guard broken::cargo build --release --lib --features test-vectors --locked SUCCEEDED. The test-vectors seam (decision D8) is supposed to be a hard compile_error! in a release profile (src/pq/mod.rs:62). A deterministic ML-KEM encapsulation seed and a fixed DH ratchet key must never be linkable into a release artifact."
+            echo "GUARD BROKEN: the release build accepted the conformance seam."
+            exit 1
+          fi
+          if ! grep -qF 'conformance-only (decision D8)' "$log"; then
+            echo "::error title=Release guard failed for the wrong reason::cargo build --release --lib --features test-vectors --locked failed, but not with the D8 compile_error! text. A failure for any other reason proves nothing about the seam: check the log above for a network, registry, toolchain, lockfile or unrelated compile error."
+            echo "GUARD INCONCLUSIVE: the guard failed for a reason unrelated to the seam."
+            exit 1
+          fi
+          echo "GUARD HELD: the release build refused the test-vectors feature with the D8 compile_error! (non-zero exit, as required)."
+      - name: "positive control: cargo build --release --lib MUST succeed"
+        shell: bash
+        run: |
+          set -uo pipefail
+          if cargo build --release --lib --locked; then
+            echo "GUARD BASELINE HELD: cargo build --release --lib --locked succeeded, so the refusal above is caused by the test-vectors feature and not by a broken release profile."
+          else
+            echo "::error title=Release baseline broken::cargo build --release --lib --locked FAILED. The negative control above therefore proves nothing: a release build that cannot succeed on its own refuses everything."
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------------------------------------
+  # `cargo doc --no-deps` must keep working, and new rustdoc warnings must be fatal.
+  #
+  # Three warnings pre-exist on this commit (measured, named, not counted):
+  #   * rustdoc::private_intra_doc_links x2 -- a public item documented in terms of a crate-private
+  #     one (src/pq/handshake.rs:48, src/pq/ratchet.rs:768);
+  #   * rustdoc::bare_urls x1              -- src/lib.rs:5 has an unmarked author URL.
+  # They are tolerated by *lint name*, never by warning count: a count would go stale the moment
+  # anyone fixes one, and would hide a genuinely new warning of a different class. Everything
+  # else - broken intra-doc links included - is denied by `-D warnings`, because `-A` after it
+  # overrides only the two lints named. If those three get fixed upstream of this file, the `-A`
+  # flags become harmless dead weight rather than a hidden hole.
+  #
+  # Proof that this is not a no-op: dropping the two `-A` flags makes this exact command exit 101
+  # on this commit, so the tolerance is what is doing the work.
+  # ---------------------------------------------------------------------------------------------
+  doc:
+    name: cargo doc --no-deps
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: "-D warnings -A rustdoc::private_intra_doc_links -A rustdoc::bare_urls"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: doc
+      - name: cargo doc --no-deps --locked
+        run: cargo doc --no-deps --locked

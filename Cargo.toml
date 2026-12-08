@@ -1,6 +1,6 @@
 [package]
 name = "cripto_endevs_comunity"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 authors = ["ENRODMONTPAR"]
@@ -18,9 +18,49 @@ name = "cripto_endevs_comunity"
 # staticlib: genera .a / .lib para enlace estático en C/C++/iOS
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+# The vector generator needs the `test-vectors` seam, so it is not built by a normal
+# `cargo build`, `cargo test` or `cargo build --examples`. Regenerate the published vectors
+# with: cargo run --features test-vectors --example vectors
+[[example]]
+name = "vectors"
+required-features = ["test-vectors"]
+
+[features]
+default = ["pq"]
+# Post-quantum hybrid identity and prekey layer (`docs/PROTOCOL.md` §3).
+# On by default; `--no-default-features` builds the crate without any PQ code.
+pq = [
+    "dep:ed25519-dalek",
+    "dep:getrandom",
+    "dep:ml-kem",
+    "dep:x25519-dalek",
+]
+# Deterministic conformance seam for the published test vectors (task T8, decision D8).
+#
+# NEVER enable this in a release build, a published artifact, or an application. It compiles the
+# three `#[doc(hidden)]` twins in `src/pq` that accept caller-supplied randomness — the ML-KEM
+# encapsulation seed and the ratchet keypairs — so that `tests/vectors/ratchet_v4.json` can pin
+# bytes this crate would otherwise draw from `getrandom`. Deterministic ML-KEM encapsulation is a
+# total break of the post-quantum half, and a fixed DH ratchet key is the same class of break as
+# the nonce reuse T1 fixed. The twins accept key material and return none: no secret getter is
+# added by them, and the `pub(crate)` persistence seam stays `pub(crate)`.
+#
+# Off by default. Only `cargo run --features test-vectors --example vectors` (regenerate the
+# vector file) and `cargo test --features test-vectors` (verify the sending half of §6.1/§6.2)
+# need it. Enabling it in a release profile is a hard compile error, not a convention: see the
+# `compile_error!` in `src/pq/mod.rs`. Conformance runs are debug-only.
+test-vectors = ["pq"]
+
 [dependencies]
 aes-gcm = "0.10"
 base64 = "0.22"
+ed25519-dalek = { version = "3", optional = true }
+getrandom = { version = "0.4", optional = true }
 hkdf = "0.12"
+# Direct dependency because `KDF_CK` (§6.2) calls HMAC-SHA-256 itself, and this crate does not
+# hand-write cryptographic constructions. Already in the graph: `hkdf` depends on it.
+hmac = "0.12"
+ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"], optional = true }
 sha2 = "0.10"
+x25519-dalek = { version = "3", features = ["static_secrets"], optional = true }
 zeroize = { version = "1.8", features = ["derive"] }

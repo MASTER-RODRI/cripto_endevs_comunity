@@ -6,7 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 
-## [Unreleased]
+## [0.3.0] - unreleased
+
+Not tagged and not published on crates.io: the registry's newest version is `0.2.1`, which does not
+contain the `pq` module. This section becomes a release section when the version is tagged, and the
+date goes in then — a heading that carries a date while the version is unreachable is a claim about
+a release that has not happened.
 
 ### Changed
 
@@ -21,9 +26,9 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 - **Configurable AAD.** `CryptoNugget::cifrar_bytes_with_aad` and
   `CryptoNugget::descifrar_bytes_with_aad` bind caller-supplied metadata into
   AES-GCM authentication without carrying that metadata in the wire packet.
-- **Operation modes.** `Mode` and `Builder` make channel semantics explicit.
-  PR3 ships `Mode::OrderedChannel` and `Mode::StatelessEnvelope`; replay-window
-  mode remains reserved for PR4.
+- **Operation modes.** `Mode` and `Builder` make channel semantics explicit:
+  `Mode::OrderedChannel`, `Mode::StatelessEnvelope`, `Mode::ReplayWindowChannel {
+  window }` and `Mode::ChronoMesh { node_id, boot_epoch, max_time_drift_ms }`.
 - **Stateless envelopes.** `StatelessEnvelope` encrypts independent blobs using
   per-message HKDF subkeys derived from the master seed and nonce.
 - **Replay-window channel.** `ReplayWindowChannel` accepts out-of-order packets
@@ -34,8 +39,120 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   under a caller-supplied 32-byte wrap key. Imported states cannot send until
   explicitly acknowledged and wrong wrap keys or contexts fail with
   `Error::Autenticacion`.
+- **Post-quantum Double Ratchet module (`pq`, enabled by default).** A self-contained
+  end-to-end protocol, separate from `CryptoNugget` and from every `Mode` variant:
+  hybrid **PQXDH** session establishment (four X25519 Diffie-Hellman operations mixed with
+  an ML-KEM-768 encapsulation), a Double Ratchet with separate send/receive chains and a
+  bounded skipped-message-key cache, wire format **v4** with a fixed 42-byte header, and
+  sealed ratchet-state persistence with a caller-supplied rollback floor. Normative
+  reference: [`docs/PROTOCOL.md`](./docs/PROTOCOL.md).
+- **Two-phase receive in `pq`.** `SessionState::receive` derives and authenticates without
+  mutating the session and `commit` applies the result, so a rejected packet or a stale
+  plan leaves every counter untouched. The v4 packet decoder parses, derives,
+  authenticates and only then commits.
 - **Migration guide.** See [`MIGRATION-0.3.md`](./MIGRATION-0.3.md) for the
-  v1→v2 packet transition and AAD adoption rules.
+  v1→v2 packet transition, the AAD adoption rules, the three 0.2.x security fixes that need
+  action, the snapshot v3 rule and the `pq` module's actual guarantees.
+- **Published wire-v4 conformance vectors.** `tests/vectors/ratchet_v4.json` ships: 34
+  vectors in five groups, generated — not hand-written — by
+  `cargo run --features test-vectors --example vectors`, so regenerating produces a
+  byte-identical file. The default suite verifies the 21 deterministic vectors; the 13
+  sending-side ones need `cargo test --features test-vectors --test pq_vectors`, because the
+  crate draws its ML-KEM encapsulation seed and every ratchet keypair from `getrandom`
+  otherwise. `docs/PROTOCOL.md` §10 states what each group pins, which four `g1` values
+  remain crate-emitted rather than document-derived, and what the file does not cover.
+- **A C ABI for the `pq` module.** 26 symbols behind the default-on `pq` feature: four opaque
+  handles, 14 error codes, `cn_pq_error_name` for the real names, and a C99 usage sketch in
+  `bindings/c/cryptonugget.h`. The same unit made the ten legacy entry points `unsafe` with a
+  `# Safety` section each, which cleared the 31 `not_unsafe_ptr_arg_deref` errors
+  `cargo clippy --all-targets` reported, and proved the existing ABI unchanged (identical PE
+  export table, empty LLVM signature diff, identical code and data hashes). The C#, Java and
+  TypeScript wrappers still cover `CryptoNugget` only.
+
+### Fixed
+
+- **The test suite is actually discovered by `cargo test`.** The tests lived in
+  `test/` (singular), which Cargo does not auto-discover, so `cargo test` had
+  been reporting zero tests. They now live in `tests/` and run.
+- **Four C-ABI entry points destroyed state on a `-16`.** An undersized output buffer was
+  rejected *after* state had moved, so the retry could not succeed. `cn_mesh_open_realtime`
+  committed the anti-replay window first, which lost the message permanently and made the
+  retry `-10` (`Repetido`); `cn_mesh_seal_wal_frame` advanced the journal chain head against a
+  frame the caller never received; `cn_mesh_export_dualslot_state` assigned the next slot
+  generation; `cn_mesh_seal_realtime` burned one sequence number per rejected call. All four
+  now compute the required length and reject **before** anything mutates, so every `-16` is
+  retryable with the size it reports. Four return-code precedences changed on
+  `cn_mesh_open_realtime` as a consequence (documented in `MIGRATION-0.3.md` §1.6).
+
+### Security
+
+- **`ReplayWindowChannel` no longer reuses AES-GCM nonces.** The mode derived its
+  nonce deterministically from a static per-direction key with `tx_seq`
+  starting at 0, so two channels created from the same seed — or one process
+  after a restart — produced the same `(key, nonce)` pair. That repeats the GCM
+  keystream and makes the GHASH authentication key recoverable, which allows
+  forging packets. Each packet now carries a fresh 96-bit nonce from `OsRng`,
+  and the receiver consumes it from the wire (`src/modes/replay.rs`). Residual
+  limit: the 96-bit birthday bound (~2^32 packets under one static key), the
+  same assumption NIST SP 800-38D accepts for static keys.
+- **`export_state` no longer desynchronizes the peer, and the epoch rule is now
+  versioned.** Export used to advance `state_epoch` while import restored it
+  verbatim, so two exports without an intervening receive left the sender two
+  epochs ahead of a peer that accepts only `{E, E+1}`. Exporting is now a pure
+  observation and resuming advances the epoch. Snapshots are written as a new
+  **v3** format, whose version byte records that rule; v1/v2 snapshots written
+  by 0.2.x are restored **verbatim**, because 0.2.x already advanced the epoch
+  on export and adding another increment would leave the node an epoch ahead of
+  a 0.2.x peer. `CryptoNugget::import_state_monotonic(bytes, wrap, context,
+  min_epoch)` rejects a v3 snapshot whose restored epoch is not above
+  `min_epoch`; v1/v2 keep 0.2.x behaviour and get no rollback check.
+- **Dual-slot recovery selects the newest slot by its authenticated generation.**
+  `DualSlotContainer::recover_latest_valid` used to rank slots by the plaintext
+  generation counters in the container header, which sit outside the AEAD, so a
+  writer with disk access could falsify them and force the fallback to an older
+  slot. Recovery now compares the generation authenticated inside each slot's
+  own AEAD and ignores the header counters; falsifying the header changes
+  nothing.
+- **`ChronoMeshNode` rejects packets reflected to their own sender on the live
+  path.** Sender and receiver derive the same key and nonce from the same
+  `node_id`, so a packet reflected back authenticated itself. `open_realtime`
+  now rejects `packet.node_id == self.node_id`. The rejection is deliberately
+  limited to `open_realtime`: `open_persisted_record` is how a restarted node
+  re-reads records it wrote itself, and rejecting there broke crash recovery.
+
+### Known limitations
+
+- **Restore → re-export → restore still desynchronizes the legacy ordered mode.**
+  Each restore advances the epoch, so a second restore leaves the node at
+  `epoch = 2` while a fresh peer accepts `{0, 1}`, and both directions deadlock.
+  The same sequence deadlocks on 0.2.x, so this is not a regression, and it is
+  not fixed in the legacy mode. The v4 ratchet specified in
+  [`docs/PROTOCOL.md`](./docs/PROTOCOL.md) replaces that mode and makes a
+  rollback a protocol violation instead of caller discipline. It ships in this
+  release behind the default `pq` feature, but it is **not** reachable through
+  `Mode`, so migrating to it is a source change, not a configuration change.
+- **The v4 ratchet is X25519 only, and it is not a second line of defence.** Every
+  chain key is `HKDF(salt = RK, ikm = DH)` and the first root key is the hybrid
+  session key of §5, so the recorded session is protected exactly as well as
+  ML-KEM: breaking X25519 alone does not open it, breaking ML-KEM alone does not
+  open it, and **if ML-KEM falls every recorded message falls with it**, because
+  the classical ratchet adds no post-quantum secrecy to fall back on. §9 of the
+  protocol states this in full.
+- **No post-compromise healing against a quantum adversary.** §8's healing
+  property is stated against a classical attacker and keeps working there. An
+  attacker holding a captured state plus a quantum computer follows every later
+  X25519 ratchet step indefinitely, so a captured session never heals from a
+  quantum adversary.
+- **Post-compromise healing is directional and takes one full round trip** against
+  a classical attacker, as §8 of the protocol states: a state captured immediately
+  before a ratchet step still reads the first message of that step in one
+  direction, and neither direction after a second step.
+- **Snapshots and the dual-slot container are not rollback-proof against
+  storage-level attacks.** Replacing the whole container with an older file,
+  corrupting the newest slot's 8-byte generation prefix, or deleting the newest
+  slot all still yield an older state — falling back on corruption is the point
+  of the design. Keeping a monotonic anchor outside the file stays the caller's
+  responsibility.
 
 ### Internal
 
@@ -43,9 +160,9 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   re-exports the public Spanish API (`MasterSeed`, `Role`, `CryptoNugget`,
   `Error`, `cifrar*` / `descifrar*`) from internal modules: `error`, `seed`,
   `modes::ordered` (current v0.2 channel), `modes::{envelope, replay}`,
-  `packet`, `persistence`. The latter four are placeholder scaffolds for v0.3
-  work and contain no behavior change. Public API and wire format are
-  unchanged; all existing tests continue to pass.
+  `packet`, `persistence`. The latter four started as scaffolds in that PR; the
+  0.3.0 work listed above adds their behaviour. Public API and wire format were
+  unchanged by the split itself; all existing tests continued to pass.
 - **Removed unused `rand` direct dependency.** Random nonces are sourced
   exclusively through `aes_gcm::aead::OsRng`; the top-level `rand` crate was
   never imported. This is a cleanup with no behavioral effect.
@@ -56,6 +173,37 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   toolchain used to develop and verify v0.3 work. Older toolchains will be
   rejected by `cargo` with a clear error rather than failing later on
   edition-2024 syntax.
+- **Nine `cargo-fuzz` targets, and a campaign that is not coverage-guided.** `fuzz/` is a
+  separate package with one target per parser that consumes bytes this crate did not produce:
+  the §5.2 initial message, the §4 header, the §3 prekey bundle, the §7 sealed state,
+  `pq::packet::open` against a real session, the legacy `Packet` codec, the wire-v3 live and
+  persisted-record paths, the snapshot frame and the `DualSlotContainer` header. The seeds are
+  the published §10 vectors plus frames this crate sealed itself, each with one targeted edit,
+  and `tests/fuzz_regressions.rs` reads them so a seed that stops parsing fails `cargo test`.
+  **No sanitizer run happened**: `cargo +nightly fuzz build` cannot link on
+  `x86_64-pc-windows-msvc` with the MSVC toolset installed (no `clang_rt.asan*` runtime), and
+  every coverage-instrumented variant either crashes rustc's LLVM or dies at startup.
+  What did run is a deterministic mutation sweep: 681,188,603 **deterministically generated**
+  inputs across the nine targets, **zero panics, aborts or hangs**, with the generator emitting each
+  parser's named rejection path on purpose. That number is how many inputs the mutation engine
+  produced; it is not a coverage measurement, and it says nothing about what a coverage-guided
+  search would have reached. `fuzz/README.md` records the six exact host failures and the
+  per-target numbers.
+- **Continuous integration.** `.github/workflows/ci.yml` runs, on every push and pull request:
+  `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings` in both feature
+  configurations on Ubuntu and Windows; the three test configurations on both operating systems
+  with `fail-fast: false`; `cargo check --all-targets` on the pinned MSRV of 1.95.0; the published
+  vector file's `--check`; a release guard that asserts `cargo build --release --lib --features
+  test-vectors` fails with the D8 `compile_error!` while `cargo build --release --lib` succeeds;
+  and `cargo doc --no-deps`. Every cargo command passes `--locked` except `cargo fmt`, which has no
+  lockfile to read and rejects the flag. **Constraints this CI still does not enforce**: no
+  coverage-guided fuzz campaign, no `cargo audit`, no macOS leg, no MSRV cross-check of the test
+  suite itself (it is `cargo check`).
+- **The licence texts now ship.** `LICENSE-MIT` (`Copyright (c) 2026 ENRODMONTPAR`) and
+  `LICENSE-APACHE` (the Apache-2.0 text as published by the ASF) are now in the repository root.
+  `Cargo.toml` has declared `license = "MIT OR Apache-2.0"` since before 0.1.0 and this repository
+  shipped neither text until now, which for a crate that is already published is a packaging
+  defect, not a tidiness one.
 
 ## [0.2.0] - 2026-05-14
 
@@ -101,6 +249,13 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 - CI runs `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo test` on
   Linux/macOS/Windows. `cargo audit` runs on every push, every PR, and on a
   weekly schedule to catch newly disclosed advisories between releases.
+
+  > **Correction (recorded when 0.3.0 was prepared): this was not true.** No workflow existed
+  > in this repository before 0.3.0 added `.github/workflows/ci.yml`, so no CI ran `cargo fmt`,
+  > `cargo clippy`, `cargo test` or `cargo audit` on any platform between 0.2.0 and that
+  > commit. The entry above is kept as written, with the correction attached, because a
+  > changelog that quietly edits its own history is worth less than one that admits it.
+  > 0.3.0's workflow still does **not** run `cargo audit`.
 - README updated with the explicit MSRV (Rust 1.85+), the explicit `std`
   requirement (the crate is **not** `no_std`-compatible), the binary payload
   API, and the `0.2.0` install snippet.

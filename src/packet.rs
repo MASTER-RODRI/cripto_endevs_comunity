@@ -90,17 +90,22 @@ impl Packet {
                     return Err(Error::PaqueteCorrupto);
                 }
                 let flags = bytes[1];
-                let node_id = u32::from_be_bytes(
-                    bytes[2..6].try_into().map_err(|_| Error::PaqueteCorrupto)?,
-                );
+                let node_id =
+                    u32::from_be_bytes(bytes[2..6].try_into().map_err(|_| Error::PaqueteCorrupto)?);
                 let epoch = u64::from_be_bytes(
-                    bytes[6..14].try_into().map_err(|_| Error::PaqueteCorrupto)?,
+                    bytes[6..14]
+                        .try_into()
+                        .map_err(|_| Error::PaqueteCorrupto)?,
                 );
                 let sequence = u64::from_be_bytes(
-                    bytes[14..22].try_into().map_err(|_| Error::PaqueteCorrupto)?,
+                    bytes[14..22]
+                        .try_into()
+                        .map_err(|_| Error::PaqueteCorrupto)?,
                 );
                 let timestamp_ms = u64::from_be_bytes(
-                    bytes[22..30].try_into().map_err(|_| Error::PaqueteCorrupto)?,
+                    bytes[22..30]
+                        .try_into()
+                        .map_err(|_| Error::PaqueteCorrupto)?,
                 );
                 let mut nonce = [0u8; NONCE_LEN];
                 nonce.copy_from_slice(&bytes[30..V3_HEADER_LEN]);

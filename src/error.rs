@@ -63,7 +63,10 @@ impl Error {
             Error::AadDemasiadoLargo => -14,
             Error::IntegridadContextoCorrupta => -15,
             Error::FfiParametroInvalido => -16,
-            Error::Io(_) => -17,
+            // `-17..-30` belong to the `pq` module's own code space (`CN_PQ_ERR_*`), so the
+            // first free legacy code is `-31`. Keeping I/O here rather than widening the pq
+            // range means a C caller never has to disambiguate two meanings for one integer.
+            Error::Io(_) => -31,
         }
     }
 }

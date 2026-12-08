@@ -1,8 +1,8 @@
 use cripto_endevs_comunity::{
-    ChronoMeshNode, ChronoWalJournal, CryptoNugget, DualSlotContainer, MasterSeed, Role,
+    ChronoMeshNode, ChronoWalJournal, DualSlotContainer, Error, MasterSeed,
 };
 
-fn main() {
+fn main() -> Result<(), Error> {
     println!("=== 1. PRUEBA DE SUPERVIVENCIA A APAGÓN EN GUARDADO DE ESTADO (DUAL-SLOT A/B) ===\n");
 
     let seed = MasterSeed::generate();
@@ -14,23 +14,39 @@ fn main() {
 
     // Emitimos 2 paquetes y guardamos la Generación 1 en Slot A
     let now_ms = 1_760_443_800_000;
-    let p1 = node_back.seal_realtime(b"Estado memoria IA #1", b"aad:1", now_ms).unwrap();
-    let p2 = node_back.seal_realtime(b"Estado memoria IA #2", b"aad:2", now_ms + 5).unwrap();
+    let p1 = node_back
+        .seal_realtime(b"Estado memoria IA #1", b"aad:1", now_ms)
+        .unwrap();
+    let p2 = node_back
+        .seal_realtime(b"Estado memoria IA #2", b"aad:2", now_ms + 5)
+        .unwrap();
 
     let cp1 = node_back.export_checkpoint(&wrap_key).unwrap();
     let gen1 = dual_slot.commit_state(&cp1, &wrap_key).unwrap();
     println!("Snapshot Generación {} sellado en Slot A.", gen1);
-// 1. Imprimir los paquetes completos en Base64 (Wire v3) y el Ciphertext puro en Hex
+    // 1. Imprimir los paquetes completos en Base64 (Wire v3) y el Ciphertext puro en Hex
     println!("Cifrado p1 (Wire v3 Base64): {}", p1.to_base64());
     println!("Cifrado p2 (Wire v3 Base64): {}", p2.to_base64());
 
-    println!("p1 Nonce + Ciphertext (Hex): {:02X?} | {:02X?}", p1.nonce, p1.ciphertext);
-    println!("p2 Nonce + Ciphertext (Hex): {:02X?} | {:02X?}\n", p2.nonce, p2.ciphertext);
+    println!(
+        "p1 Nonce + Ciphertext (Hex): {:02X?} | {:02X?}",
+        p1.nonce, p1.ciphertext
+    );
+    println!(
+        "p2 Nonce + Ciphertext (Hex): {:02X?} | {:02X?}\n",
+        p2.nonce, p2.ciphertext
+    );
 
     // 2. Prueba de Excentricidad / Efecto Avalancha (mismo texto plano, mismo milisegundo)
-    let muestra_a = node_back.seal_realtime(b"Mismo contexto IA", b"aad", now_ms).unwrap();
-    let muestra_b = node_back.seal_realtime(b"Mismo contexto IA", b"aad", now_ms).unwrap();
-    let bits_distintos: u32 = muestra_a.ciphertext.iter()
+    let muestra_a = node_back
+        .seal_realtime(b"Mismo contexto IA", b"aad", now_ms)
+        .unwrap();
+    let muestra_b = node_back
+        .seal_realtime(b"Mismo contexto IA", b"aad", now_ms)
+        .unwrap();
+    let bits_distintos: u32 = muestra_a
+        .ciphertext
+        .iter()
         .zip(muestra_b.ciphertext.iter())
         .map(|(a, b)| (a ^ b).count_ones())
         .sum();
@@ -39,10 +55,14 @@ fn main() {
     println!("Muestra B (Base64): {}", muestra_b.to_base64());
     println!(
         "Excentricidad (Distancia de Hamming en Ciphertext): {}/{} bits ({:.2}% - ideal ~50.0%)\n",
-        bits_distintos, total_bits as u32, (bits_distintos as f64 / total_bits) * 100.0
+        bits_distintos,
+        total_bits as u32,
+        (bits_distintos as f64 / total_bits) * 100.0
     );
     // Emitimos un 3er paquete y guardamos la Generación 2 en Slot B
-    let p3 = node_back.seal_realtime(b"Estado memoria IA #3", b"aad:3", now_ms + 10).unwrap();
+    let p3 = node_back
+        .seal_realtime(b"Estado memoria IA #3", b"aad:3", now_ms + 10)
+        .unwrap();
     let cp2 = node_back.export_checkpoint(&wrap_key).unwrap();
     let gen2 = dual_slot.commit_state(&cp2, &wrap_key).unwrap();
     println!("Snapshot Generación {} sellado en Slot B.", gen2);
@@ -64,7 +84,9 @@ fn main() {
     assert_eq!(rec_gen, gen1);
 
     let rebooted_node = ChronoMeshNode::new(&seed, context, 10, 1, 30_000);
-    rebooted_node.restore_checkpoint(&rec_cp, &wrap_key).unwrap();
+    rebooted_node
+        .restore_checkpoint(&rec_cp, &wrap_key)
+        .unwrap();
     println!(
         "Nodo restaurado en nueva época anti-colisión: epoch={}, tx_seq={}\n",
         rebooted_node.current_epoch(),
@@ -89,14 +111,30 @@ fn main() {
     assert_eq!(report.packets.len(), 2);
     assert!(report.had_truncated_tail);
 
-    let plaintexts = ChronoWalJournal::decrypt_recovered_wal(&rebooted_node, &report, b"aad:1")
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+    // Cada frame se selló con su propio AAD, así que se abre uno a uno con el suyo:
+    // `decrypt_recovered_wal` espera un único `user_aad` para todo el lote y aquí no aplica.
+    // Antes esta lectura hacía `.into_iter().flatten()` sobre el `Result`, y `Result::into_iter`
+    // produce cero elementos cuando es `Err`: un fallo de descifrado se convertía en "no hay
+    // registros" y el ejemplo imprimía exactamente lo mismo con el camino sano y con el roto.
+    // Ahora el error se propaga y termina el proceso con código distinto de cero.
+    let aads: [&[u8]; 2] = [b"aad:1", b"aad:2"];
+    let plaintexts = report
+        .packets
+        .iter()
+        .zip(aads)
+        .map(|(packet, aad)| rebooted_node.open_persisted_record(packet, aad))
+        .collect::<Result<Vec<_>, Error>>()?;
+    assert_eq!(
+        plaintexts,
+        vec![
+            b"Estado memoria IA #1".to_vec(),
+            b"Estado memoria IA #2".to_vec()
+        ]
+    );
     println!(
         "Bitácora WAL recuperada: {} paquetes íntegros verificados por cadena SHA-256, cola truncada detectada={}",
         report.packets.len(),
         report.had_truncated_tail
     );
-    let _ = (CryptoNugget::generar_semilla_maestra(), Role::Initiator, plaintexts);
+    Ok(())
 }

@@ -2,7 +2,8 @@
 //!
 //! - `ordered`: Canal ratcheado secuencial punto a punto con SHA-256 Transcript Accumulator.
 //! - `envelope`: Sobre stateless para blobs independientes.
-//! - `replay`: Canal con ventana anti-replay y nonces deterministas enmascarados.
+//! - `replay`: Canal con ventana anti-replay y clave fija; cada paquete lleva un nonce aleatorio de
+//!   96 bits generado con `OsRng`, para no repetir la tupla (clave, nonce) entre instancias ni reinicios.
 //! - `chrono`: Nuevo motor `ChronoMeshNode` v3 para arquitecturas distribuidas, concurrencia
 //!   multi-instancia, cifrado vinculado al tiempo y recuperación automática ante apagones.
 
@@ -22,7 +23,7 @@ pub enum Mode {
     OrderedChannel,
     /// Sobre stateless: cada mensaje deriva su propia clave desde la semilla y nonce.
     StatelessEnvelope,
-    /// Modo de ventana de replay con clave fija y nonce determinista.
+    /// Modo de ventana de replay con clave fija y nonce aleatorio por paquete.
     ReplayWindowChannel { window: u64 },
     /// Malla distribuida basada en tiempo, concurrente y resistente a apagones.
     ChronoMesh {
