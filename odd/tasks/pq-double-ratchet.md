@@ -349,3 +349,32 @@ how the next arithmetic drift starts.
 units: the first changed no behaviour, the second adds a whole surface. T15 was opened from T10a
 and closed before T10b, because a state-destroying error path in code that ships outranks new
 surface area.
+
+**E37 — T10b closed (`5a41e17`).** The `pq` Double Ratchet is reachable from C: 26 symbols behind
+`#[cfg(feature = "pq")]`, four opaque handles, 14 error codes, `cn_pq_error_name` for real names,
+and a C99 usage sketch in `bindings/c/cryptonugget.h`. The T15 ordering is inherited rather than
+re-derived per function, and two tests pin it by removing the early capacity check: two rejected
+seals then burn two message numbers, and the rejected open's retry fails. Existing ABI untouched
+(ten symbols byte-identical, export table 10 → 36; with `--no-default-features` exactly the
+original 10, so the gate is real).
+
+Three translations are lossy and documented instead of hidden: the signed-prekey *private* half is
+an argument because a C caller has no X25519 routine here; a forged header can surface as `-19`
+(the §6.3 skip bound is checked before the AEAD) so `-19` must not be read as "authentic"; and a
+one-time prekey is spent before the handshake verifies.
+
+**Known limitation, accepted rather than patched (parent's ruling).** `accept_initial` needs the
+OPK secret and the store's only secret-yielding accessor is `take`, which consumes the id as it
+returns the key. So a forger can burn one prekey per well-framed message. The cost is
+**availability, never confidentiality**: §5 supports the signed-prekey-only handshake, which keeps
+authentication and the PQ hybrid exchange and loses only the one-time forward secrecy, and Signal
+accepts the same trade-off. The fix — a reserve/commit split on `OneTimePrekeyStore`, matching the
+two-phase discipline the receive path already uses — is recorded as future work rather than
+squeezed in at the end of a branch that has already produced four defects found by verification
+after the author believed the work finished. `docs/PROTOCOL.md` §9 should gain one line stating it;
+that is part of T12's honesty pass.
+
+**Deferred:** C#/Java/TypeScript wrappers for the `pq` surface. They need a new marshalling shape
+(`CnPqX**` double pointers written only on `0`), `BigInt` for the `u64` epochs in TypeScript, and a
+generated error-name table replaced by `cn_pq_error_name`. Recorded here so it is not rediscovered
+as an omission: `MIGRATION-0.3.md` §8 now says the managed bindings cover `CryptoNugget` only.
