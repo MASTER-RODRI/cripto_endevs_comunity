@@ -319,3 +319,33 @@ genuinely side-effect-free export. `cn_mesh_open_persisted` (`:358`) is the one 
 where a `-16` is already retryable, because `open_persisted_record` mutates no node state — that
 is the shape the other four should have. This is a correctness defect in code that ships, not a
 documentation gap, and the `# Safety` text that revealed it is the only reason it surfaced.
+
+**E36 — T15 closed (`19a8945`), and it was a data-loss bug, not a usability wrinkle.** Four entry
+points rejected an undersized buffer *after* moving state. `cn_mesh_open_realtime` committed the
+anti-replay window first, so the message was **gone** and the retry returned `-10 Repetido`;
+`cn_mesh_seal_wal_frame` advanced the journal chain head against a frame the caller never
+received, so nothing later could chain against what reached storage. All four now check before
+mutating, so every `-16` is retryable with the size it reports.
+
+Test-first, and the RED is what proves the tests target the defect rather than the fix: eleven
+tests fail at `491e0b8` with `-10` where a retry should succeed, `seq` 4 instead of 1, a moved
+`head_sha256`, a `-16` loop after the export probe, and the same data loss reached through a
+0-byte output buffer for an empty plaintext. The third assertion in each test — the retry — is the
+one that catches a regression; the length and state assertions alone would pass on a broken fix.
+
+Independent verification: 7 PASS, 1 PARTIAL, 0 FAIL, with the verifier's own probes reproducing
+each claim and a 57-scenario matrix establishing that exactly four return codes changed, all on
+`cn_mesh_open_realtime` and all inherent to checking capacity before parsing: `-3→-2` for a packet
+shorter than 58 bytes, and `-4/-3/-10 → -16` when the caller also under-sized the buffer. The
+PARTIAL was the parent's own migration text saying "two return-code changes" when there were four
+— a report undercount, not a behaviour defect, corrected in the same commit.
+
+`SEALED_SLOT_OVERHEAD` had silently come to mean two things (a slot header and a slot's total
+overhead); it is now `SEALED_SLOT_HEADER_LEN` where a write ends in a ciphertext and the overhead
+constant everywhere it means payload arithmetic. Not a bug — a capacity hint — but that is exactly
+how the next arithmetic drift starts.
+
+**T10 split.** T10a (the pointer contract, E35) and T10b (the `pq` C ABI) are separate review
+units: the first changed no behaviour, the second adds a whole surface. T15 was opened from T10a
+and closed before T10b, because a state-destroying error path in code that ships outranks new
+surface area.
