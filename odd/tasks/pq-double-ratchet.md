@@ -47,7 +47,7 @@ Target: `0.3.0`. Wire format: `v3` (v1/v2 remain readable inbound).
 | T6 | Double Ratchet core: `KDF_RK`, `KDF_CK`, separate TX/RX chains, bounded skipped-message-key cache, header `{dh_pub, pn, n}` | S1, S7 | worker | `8df48f3`, remediated in `f2f76e6` and `3e56cd3` |
 | T7 | Wire format **v4** encode/decode with fuzz-safe parsing; every length checked before slicing; no attacker-reachable panic | S1, S7 | worker | `e892e78` |
 | T8 | Published test vectors in JSON + conformance tests that a second implementation can run | S4, S6 | worker | `41facdb` (seam), `fab9aea` (vectors + suite) |
-| T9 | `cargo-fuzz` targets for every parser entry point (`Packet`, snapshot, v4 header, prekey bundle) | S4 | inline | pending |
+| T9 | `cargo-fuzz` targets for every parser entry point (`Packet`, snapshot, v4 header, prekey bundle) | S4 | worker | `71898f4` — nine targets; campaign ran as a deterministic sweep, libFuzzer blocked by host (E34) |
 | T10 | FFI + bindings update (C, C#, Java, TypeScript) for the new API, keeping `catch_unwind` discipline; clears the 31 `not_unsafe_ptr_arg_deref` errors in `src/ffi.rs` | S1 | worker | pending |
 | T11 | README/SECURITY/CHANGELOG honesty pass: remove claims the code does not meet | S6, S5 | inline | `8172c6d`, `7e674df` |
 | T12 | Independent verification of the whole feature; split into reviewable work-unit commits, high-risk units alone | S2, S4 | verifier | pending |
@@ -288,3 +288,34 @@ Final state: **174 tests** default, **175** with `test-vectors`, **65** with
 `--no-default-features`, `--check` current at 131,766 bytes, `cargo doc` back to its 3
 pre-existing warnings. The seam is measured absent by symbol probe in a default build, not
 argued from `Cargo.toml`.
+
+**E35 — T10a closed (`491e0b8`), and it found a real FFI defect by documenting the contract.**
+The premise in E6 ("about 30 public FFI entry points") was wrong: it is **10** entry points with
+**31** dereferenced raw parameters. All 31 cleared with `unsafe` alone — no parameter, type or
+return code moved. The ABI proof is mechanical rather than argued: identical PE export table (10
+names, 10 ordinals), empty LLVM signature diff, and identical `.text`/`.data`/`.pdata`/`.reloc`
+hashes; the only differing bytes in the cdylib are 85 in `.rdata`, the panic line/column tuples
+that shifted because doc lines were inserted. `cargo clippy --all-targets -- -D warnings` is now
+0 errors and 0 warnings, with test name sets identical at 183/184/69. The one lint that needed
+judgement was the seam guard `assert!(!cfg!(feature = "test-vectors"))`, now an inline
+`const { assert!(...) }`: still the same condition and message, verified to fail at compile time
+with `E0080` if the gate is flipped, so it got louder rather than silenced.
+
+**T15 — new task, opened from T10a's own `# Safety` work.** Writing down each function's real
+obligations exposed that four entry points write the required length and *then* reject an
+undersized buffer, after state has already moved. Evidence with call sites:
+
+| Entry point | State moved before the `-16` | Consequence |
+|---|---|---|
+| `cn_mesh_open_realtime` (`src/ffi.rs:300`) | opens at `:320`, committing the anti-replay window (`chrono.rs:336`) | the plaintext is zeroized and lost; the retry is `-10 Repetido`. Unrecoverable. |
+| `cn_mesh_seal_wal_frame` (`:415`) | seals at `:434` (a `tx_seq`) and appends at `:435`, setting `head_sha256` (`persistence.rs:510`) | the journal chain head points at a frame the caller never received, so later frames cannot chain. |
+| `cn_mesh_export_dualslot_state` (`:468`) | commits at `:481`, assigning the next generation (`persistence.rs:283`,`:286`) | the on-disk copy is left a generation behind. |
+| `cn_mesh_seal_realtime` (`:246`) | seals at `:265` (a `tx_seq`) | one sequence burned per rejected call. |
+
+Three of the four are avoidable because the required size is a pure function of the arguments
+(`58 + plaintext_len`, `packet_len - 58`, `130 + plaintext_len`). The fourth
+(`export_dualslot_state`) grows 36 bytes per known peer, so it needs either a bound or a
+genuinely side-effect-free export. `cn_mesh_open_persisted` (`:358`) is the one existing path
+where a `-16` is already retryable, because `open_persisted_record` mutates no node state — that
+is the shape the other four should have. This is a correctness defect in code that ships, not a
+documentation gap, and the `# Safety` text that revealed it is the only reason it surfaced.
