@@ -182,6 +182,13 @@ pub enum RatchetError {
     /// messages, numbered `0 ..= u32::MAX - 1`, so that value is not a message number any
     /// honest sender can emit.
     MessageNumberOutOfRange,
+    /// The internal receive generation reached `u64::MAX`. It exists only to invalidate a plan
+    /// made against a state that has since moved, so returning an error rather than saturating
+    /// keeps that rule sound: a saturated counter would leave every stale plan's expectation
+    /// equal to the current value and let one message key be committed twice. Reaching the
+    /// bound requires 2^64 commits and no API can set the counter, so it is unreachable in
+    /// practice; the error exists so the guarantee does not rest on that argument.
+    GenerationExhausted,
     /// An X25519 Diffie-Hellman produced the all-zero output, i.e. the peer's ratchet key was
     /// a low-order point (RFC 7748).
     NonContributoryKeyAgreement,
@@ -232,6 +239,10 @@ impl fmt::Display for RatchetError {
             RatchetError::MessageNumberOutOfRange => write!(
                 f,
                 "n = u32::MAX is not a valid message number: a chain holds at most u32::MAX messages"
+            ),
+            RatchetError::GenerationExhausted => write!(
+                f,
+                "the receive generation is exhausted: this state cannot be maintained and the session must be re-established"
             ),
             RatchetError::NonContributoryKeyAgreement => {
                 write!(f, "X25519 key agreement produced an all-zero shared secret")
@@ -701,6 +712,16 @@ impl SessionState {
             return Err(RatchetError::StaleReceive);
         }
 
+        // Computed before any mutation, so a counter that cannot advance leaves the state
+        // untouched. It must not saturate: at `u64::MAX` every stale plan's expectation would
+        // compare equal again and one message key could be committed twice, which is exactly
+        // the defect E19 fixed. The bound needs 2^64 commits and no API can set the counter,
+        // so it is unreachable — but the guarantee rests on this error, not on that argument.
+        let next_generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(RatchetError::GenerationExhausted)?;
+
         match transition {
             Transition::ConsumeSkipped(id) => {
                 self.skipped.remove(&id);
@@ -726,11 +747,11 @@ impl SessionState {
             self.skipped.insert(id, key);
         }
 
-        // Every successful commit moves the state to a new generation, so a plan derived
-        // before it is rejected by the check above. Saturating is deliberate: a wrap would
-        // make an old plan's expectation match again, and 2^64 committed messages is not
-        // reachable — the `u32` counters of §4 bound a session long before this.
-        self.generation = self.generation.saturating_add(1);
+        // Every successful commit moves the state to a new generation, so a plan derived before
+        // it is rejected by the check above. Note that §4's `u32` counters bound a *chain* —
+        // `nr` resets on every ratchet step — not the lifetime of a session, so they cannot
+        // stand in for this counter.
+        self.generation = next_generation;
         Ok(())
     }
 
