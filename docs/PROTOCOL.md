@@ -492,9 +492,14 @@ by accident. The implementation keeps a map for lookup beside an insertion-order
 and keeps the two in lockstep; any other structure that meets all three requirements is
 equally conformant.
 
-Persisted state is sealed with AES-256-GCM under a key derived from the application's
-storage secret. The AAD binds the version, the full `dh_s_pub` and a monotonically
-increasing `state_epoch`.
+Persisted state is sealed with AES-256-GCM under a **wrap key the caller supplies** (32 bytes).
+The AAD binds the version, the full `dh_s_pub` and a monotonically increasing `state_epoch`.
+
+This module performs **no key derivation.** An application that wants a wrap key derived from a
+longer storage secret must do the derivation itself and pin its own label and salt: if §7
+described a derivation, two implementations that chose different ones would produce blobs each
+other cannot open, and the failure would look like an authentication error rather than a
+protocol mismatch.
 
 `state_epoch` is **not a field of the session.** No type in §7 carries one, and it would be
 meaningless to the ratchet, which has no notion of a storage timeline. It belongs to the
@@ -508,6 +513,16 @@ blob: the anchor that makes the comparison monotonic has to survive outside the 
 or an attacker replaying an old blob also replays the only counter that could have caught it.
 This is the discipline the legacy `import_state_monotonic` established the hard way, promoted
 here from caller discipline to protocol rule.
+
+The sealed blob is framed as `magic("CNPS") ‖ version(1) ‖ state_epoch(8, BE) ‖
+nonce(12) ‖ ciphertext ‖ tag(16)`, with the nonce outside the ciphertext, matching the frame
+discipline `src/persistence.rs` already uses. The sizes are pinned so a reader can reject a
+blob before attempting to decrypt it.
+
+An import whose cached-key count exceeds the 2000-entry bound of §6.3 MUST be **rejected**, not
+trimmed. Evicting during a restore would silently change which keys a session still holds, which
+is the same class of invisible behaviour change as restoring the cache without its insertion
+order; a caller that wants to drop keys must do it explicitly before sealing.
 
 ### 7.1 Receiving MUST NOT advance the state before authentication
 
