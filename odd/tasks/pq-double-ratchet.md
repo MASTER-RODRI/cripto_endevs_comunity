@@ -379,3 +379,35 @@ that is part of T12's honesty pass.
 (`CnPqX**` double pointers written only on `0`), `BigInt` for the `u64` epochs in TypeScript, and a
 generated error-name table replaced by `cn_pq_error_name`. Recorded here so it is not rediscovered
 as an omission: `MIGRATION-0.3.md` §8 now says the managed bindings cover `CryptoNugget` only.
+
+**E38 — T13 closed (`be149b9`, `532a3fd`); the branch is public.** CI exists for the first time:
+seven jobs, and two of them are worth reading before trusting them. `release-guard` proves the
+negative build fails *with the D8 `compile_error!` text* rather than merely failing, so a network
+error reports INCONCLUSIVE instead of green; the `doc` job tolerates exactly two pre-existing lints
+by name rather than a warning count, and that tolerance is load-bearing (`RUSTDOCFLAGS="-D
+warnings"` alone exits 101). Every cargo command takes `--locked` except `fmt`, which cannot.
+
+Two things the CI work surfaced that were not on anyone's list. The repository declared
+`MIT OR Apache-2.0` with **neither licence file**, on a crate that is already published — a real
+defect, not tidiness; both texts now ship verbatim and `cargo package --list` shows them. And the
+crate **is** published (0.2.1, 0.2.0 yanked), which the parent had asserted the opposite of: the
+published crate contains no `pq` module at all, so the README now opens the Install section by
+saying exactly that and pointing at the git dependency. A visitor who installed what the front page
+implied would have received none of this work.
+
+Four overstatements were fixed rather than softened, all the same failure mode this branch kept
+producing: post-compromise security is one-directional, needs a full round trip and never holds
+against a quantum adversary; the replay row applies to the ordered and replay-window channels
+because `StatelessEnvelope` keeps no replay state; the CSPRNG inventory names both entropy sources;
+and the 681M fuzz-input count says it is a deterministically generated count, not coverage.
+
+**Where this leaves the feature.** Code: nothing outstanding — every behavioural probe passed, and
+the four defects below were found by verification after the author believed the work finished:
+a vector file whose volume nothing checked, a JSON reader that accepted duplicate keys and
+overflowed its stack, a "ciphertext" vector that flipped a tag byte, and four FFI paths that
+destroyed state on an undersized buffer (one of them losing the message permanently). Deliberately
+open, each with its reason recorded: the C#/Java/TypeScript wrappers (E37), the reserve/commit split
+on the one-time-prekey store (E37), a real coverage-guided fuzz campaign (host blocks libFuzzer,
+`fuzz/README.md` has the six exact failures), an external audit (out of reach), and publishing
+0.3.0 (the owner's decision — no tag, no registry entry, which is why `CHANGELOG` says
+`unreleased`).
