@@ -39,18 +39,25 @@ Target: `0.3.0`. Wire format: `v3` (v1/v2 remain readable inbound).
 
 | ID | Task | Spec | Route | Commit |
 |----|------|------|-------|--------|
-| T1 | Fase 0 correctness fixes on existing modes: random nonce in `ReplayWindowChannel`, epoch advance on import, generations inside AAD, TX/RX direction separation in chrono | S2 | inline | `6041b82` |
-| T2 | Add PQ dependency stack (`x25519-dalek`, `ed25519-dalek`, `ml-kem`, `subtle`) behind a `pq` feature that is on by default; keep MSRV and no-`unsafe` | S3, S7 | inline | — |
+| T1 | Fase 0 correctness fixes on existing modes: random nonce in `ReplayWindowChannel`, epoch advance on import, generations inside AAD, TX/RX direction separation in chrono | S2 | inline | `6041b82`, corrected in `2ee119a` |
+| T2 | Add PQ dependency stack (`x25519-dalek`, `ed25519-dalek`, `ml-kem`, `subtle`, `hmac`) behind a `pq` feature that is on by default; keep MSRV and no-`unsafe` | S3, S7 | inline | `9a89cd1` |
 | T3 | Write `docs/PROTOCOL.md`: wire format **v4**, Double Ratchet construction, security model, threat model, explicit non-goals and non-guarantees | S6 | inline | `abd52e3` |
-| T4 | Identity + prekeys module: X25519 identity key, ML-KEM-768 identity, Ed25519-signed prekeys, one-time prekey store with single-use semantics | S7 | worker | — |
-| T5 | PQXDH initial handshake: concatenate X25519 DHs with ML-KEM-768 shared secret, HKDF into root key; bind transcript hash | S7, S3 | worker | — |
-| T6 | Double Ratchet core: `KDF_RK`, `KDF_CK`, separate TX/RX chains, bounded skipped-message-key cache, header `{dh_pub, pn, n}` + KEM ciphertext on ratchet steps | S1, S7 | worker | — |
-| T7 | Wire format v3 encode/decode with fuzz-safe parsing; every length checked before slicing; no attacker-reachable panic | S1, S7 | worker | — |
-| T8 | Published test vectors in JSON + conformance tests that a second implementation can run | S4, S6 | inline | — |
-| T9 | `cargo-fuzz` targets for every parser entry point (`Packet`, snapshot, v3 header, prekey bundle) | S4 | inline | — |
-| T10 | FFI + bindings update (C, C#, Java, TypeScript) for the new API, keeping `catch_unwind` discipline | S1 | worker | — |
-| T11 | README/SECURITY honesty pass: remove claims the code does not meet; add migration guide 0.2.x -> 0.3.0 | S6, S5 | inline | — |
-| T12 | Independent verification of the whole feature; split into reviewable work-unit commits, high-risk units alone | S2, S4 | verifier | — |
+| T4 | Identity + prekeys module: X25519 identity key, ML-KEM-768 identity, Ed25519-signed prekeys, one-time prekey store with single-use semantics | S7 | worker | `9a89cd1`, remediated in `e0309fd` |
+| T5 | PQXDH initial handshake: concatenate X25519 DHs with ML-KEM-768 shared secret, HKDF into root key; bind transcript hash | S7, S3 | worker | `6df1501`, rebuilt X25519-only in `1355722` |
+| T6 | Double Ratchet core: `KDF_RK`, `KDF_CK`, separate TX/RX chains, bounded skipped-message-key cache, header `{dh_pub, pn, n}` | S1, S7 | worker | `8df48f3`, remediated in `f2f76e6` and `3e56cd3` |
+| T7 | Wire format **v4** encode/decode with fuzz-safe parsing; every length checked before slicing; no attacker-reachable panic | S1, S7 | worker | `e892e78` |
+| T8 | Published test vectors in JSON + conformance tests that a second implementation can run | S4, S6 | worker | pending |
+| T9 | `cargo-fuzz` targets for every parser entry point (`Packet`, snapshot, v4 header, prekey bundle) | S4 | inline | pending |
+| T10 | FFI + bindings update (C, C#, Java, TypeScript) for the new API, keeping `catch_unwind` discipline; clears the 31 `not_unsafe_ptr_arg_deref` errors in `src/ffi.rs` | S1 | worker | pending |
+| T11 | README/SECURITY/CHANGELOG honesty pass: remove claims the code does not meet | S6, S5 | inline | `8172c6d`, `7e674df` |
+| T12 | Independent verification of the whole feature; split into reviewable work-unit commits, high-risk units alone | S2, S4 | verifier | pending |
+| T13 | Ratchet session persistence: AES-256-GCM sealed state, `state_epoch` in the AAD, rollback floor, approved `pub(crate)` seam (was E20) | S7 | worker | `ab4be32`, floor proven in `e5baf4b` |
+| T14 | Migration guide 0.2.x -> 0.3.0: real security fixes, snapshot v3 rule, the ordered-mode deadlock, the v4 replacement; correct README's stale `pq` claim and add the missing CHANGELOG entries | S6, S5 | inline | `abba914` |
+
+**Alias note (E30).** `odd/HANDOFF.md` numbers the remaining work T14-T17. That scheme
+collides with the row above: the handoff's **T14** is this file's **T8**, **T15** is **T9**,
+**T16** is **T10**, and **T17** is **T14**. This table is authoritative; the handoff is a
+snapshot of it. Do not open a third numbering.
 
 ---
 
@@ -176,3 +183,30 @@ An approved `pub(crate)`-only seam (`RawSessionState`, `to_raw`, `from_raw`) was
 **D7 — three §7 points ruled and now normative.** (1) The wrap key is **caller-supplied and this module derives nothing**; an application deriving it from a longer storage secret must pin its own label, or two implementations produce blobs each other cannot open and the failure looks like an authentication error. (2) The blob framing is pinned: `CNPS ‖ version ‖ state_epoch ‖ nonce ‖ ciphertext ‖ tag`, nonce outside, sizes fixed so a reader rejects before decrypting. (3) An over-bound cache on import is **rejected, not trimmed**: evicting during a restore silently changes which keys the session still holds, the same invisible change as restoring without the insertion order.
 
 **E29 — a transient `cargo test` failure diagnosed as tooling concurrency, not a defect.** One run reported 101 passing tests instead of 165, with no failure output, and did not reproduce across five subsequent full runs in both feature configurations. Cause: several workers were running `cargo` against the same `target/` directory at once. The mitigation is organisational rather than technical — either serialise builds or give each unit its own target directory. Recorded because a flaky green suite is the failure mode that lets a real defect through later.
+
+**E30 — task-list reconciliation at resume.** `odd/HANDOFF.md` (written at session end)
+invented a T14-T17 numbering for the remaining work while this table still ended at T12
+and E20/E24 referred to a T13/T19 that had no rows. All three schemes collided: the
+handoff's T14 is this file's T8, T15 is T9, T16 is T10 and T17 is T14. The table above is
+now the single scheme: rows T1-T13 carry the commit that holds each one, `src/ffi.rs`
+work stays under T10, T11 is split into the honesty pass (done) and the migration guide
+(now T14), and the alias note maps the handoff onto it. Baseline re-confirmed at resume:
+`cargo test` exits 0 on the clean tree.
+
+**E31 — resume baseline.** `cargo test` at `0593180` exits 0, tree clean, nothing pushed.
+Remaining order: T8 (vectors), T9 (fuzzing), T10 (FFI/bindings), T14 (migration guide),
+then T12 (whole-feature verification). Audit stays external.
+
+**E32 — T14 closed.** `abba914`. `MIGRATION-0.3.md` was a packet-format note that told a
+0.2.x operator nothing about the three fixes that need action. It is now a real guide:
+per-fix "what to do" for the nonce reuse (replace the seed), the snapshot v3 matrix, the
+authenticated dual-slot generation and the ChronoMesh rejection; the two deadlocks that
+are *not* fixed; the `pq` module with an honest non-guarantee list; MSRV 1.95; and a
+known-issues section that names the 31 clippy errors, the absent FFI surface and the
+absent vectors. Two stale claims were found while writing it and are corrected in the
+same commit: README's install note still said `pq` exposed "only the post-quantum
+identity/prekey layer — no session mode uses it yet", which stopped being true when the
+ratchet landed, and CHANGELOG still said the v4 ratchet "is not implemented in this
+release". Both were written before the modules existed and nobody re-read them. Writing
+release documentation is, reliably, the cheapest way to find the claims the code
+outgrew.
