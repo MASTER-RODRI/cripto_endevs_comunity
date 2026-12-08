@@ -29,7 +29,17 @@
 use std::panic::catch_unwind;
 use std::slice;
 
+use crate::packet::{TAG_LEN, V3_HEADER_LEN};
 use crate::{ChronoMeshNode, ChronoWalJournal, DualSlotContainer, Error, MasterSeed, Packet};
+
+/// Overhead of a wire-v3 packet written by [`Packet::to_bytes`]: the fixed 42-byte header plus the
+/// 16-byte GCM tag. The packet of a `plaintext_len`-byte payload is exactly
+/// `V3_PACKET_OVERHEAD + plaintext_len` bytes long.
+const V3_PACKET_OVERHEAD: usize = V3_HEADER_LEN + TAG_LEN;
+
+/// Overhead a WAL frame adds on top of the packet it carries: magic, length, previous hash and
+/// frame hash (`persistence.rs`, `ChronoWalJournal::encode_append_frame`).
+const WAL_FRAME_OVERHEAD: usize = 4 + 4 + 32 + 32;
 
 /// Handle opaco para `ChronoMeshNode` expuesto a C#, Java, C y TypeScript.
 ///
@@ -73,6 +83,10 @@ unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], Err
 /// learn the required size from a failing call. Nothing is written to `out_buf` unless
 /// `out_cap >= src.len()`.
 ///
+/// This must only be used once the caller's state is already committed, or on a path that mutates
+/// nothing: it rejects the call after `src` exists. Every entry point that mutates state on the way
+/// to `src` calls [`require_output_capacity`] *first*, so its -16 never reaches this function.
+///
 /// # Safety
 ///
 /// - `out_len` must be non-null, writable for one `usize`, naturally aligned, and must not overlap
@@ -98,6 +112,39 @@ unsafe fn write_output(
         std::ptr::copy_nonoverlapping(src.as_ptr(), out_buf, src.len());
     }
     Ok(src.len() as i32)
+}
+
+/// Rejects an output buffer that cannot hold `required` bytes, reporting the required length, and
+/// is called **before** the entry point mutates anything.
+///
+/// This is the whole point of the ordering: `-16` (`FfiParametroInvalido`) then leaves the node,
+/// the anti-replay window, the journal chain head and the dual-slot generation exactly as they
+/// were, so the caller can size its buffer from `*out_len` and retry the identical call.
+///
+/// # Safety
+///
+/// - `out_len` must be null or valid for writes of one naturally aligned `usize` that does not
+///   overlap `out_buf` or any input buffer. A null `out_len` is rejected without writing.
+/// - When `out_buf` is null or `out_cap < required`, `*out_len` is written and nothing else is
+///   touched: `out_buf` may be null in that case (a size probe).
+/// - When this returns `Ok`, nothing has been written anywhere. The subsequent [`write_output`]
+///   performs the copy under its own, stricter obligations.
+unsafe fn require_output_capacity(
+    required: usize,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> Result<(), Error> {
+    if out_len.is_null() {
+        return Err(Error::FfiParametroInvalido);
+    }
+    if out_buf.is_null() || out_cap < required {
+        unsafe {
+            *out_len = required;
+        }
+        return Err(Error::FfiParametroInvalido);
+    }
+    Ok(())
 }
 
 /// Genera una semilla maestra de 32 bytes de alta entropía usando el CSPRNG del sistema operativo.
@@ -234,13 +281,17 @@ pub unsafe extern "C" fn cn_mesh_free(handle: *mut CnMeshHandle) {
 ///   inputs or the handle. The output size is known in advance: `58 + plaintext_len` bytes
 ///   (42 header + plaintext + 16 tag), so the caller can always size it correctly.
 /// - `out_packet_len` must be non-null, writable for one naturally aligned `usize`, and must not
-///   overlap `out_packet_buf`: it is written *unconditionally*, before the capacity check. On a
+///   overlap `out_packet_buf`: it is written unconditionally before the capacity check. On a
 ///   too-small `out_packet_cap` (or a null `out_packet_buf`) it receives the required length and
 ///   the function returns `CN_ERR_FFI_INVALID_PARAM` (-16) without touching `out_packet_buf`.
-/// - That -16 path is **not** side-effect free: the transmit sequence number is consumed before
-///   the capacity check, so a probing or under-sized call burns one sequence number and the
-///   discarded packet is simply never sent. The same is true of an over-long AAD, rejected with
-///   -14 (`AadDemasiadoLargo`). Both leave the node consistent, only with a gap in the sequence.
+/// - That -16 is free: the capacity check runs **before** the packet is sealed, so a probing or
+///   under-sized call consumes no transmit sequence and leaves the node unchanged. Size the buffer
+///   with `58 + plaintext_len`, or read that same value from `out_packet_len` on the -16 and retry
+///   the identical call — both work.
+/// - An AAD too long to encode is a different failure: it is still rejected with -14
+///   (`AadDemasiadoLargo`) *inside* the seal, after the transmit sequence has been reserved, so
+///   that path keeps its previous behaviour and does burn one sequence. It is a caller input
+///   error, not a buffer-sizing one, and no capacity check can detect it in advance.
 /// - Returns the number of bytes written (`> 0`) or a negative code.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cn_mesh_seal_realtime(
@@ -262,8 +313,17 @@ pub unsafe extern "C" fn cn_mesh_seal_realtime(
         let res = (|| -> Result<i32, Error> {
             let pt = unsafe { slice_from_raw(plaintext_ptr, plaintext_len)? };
             let aad = unsafe { slice_from_raw(aad_ptr, aad_len)? };
+            // The exact packet size is a pure function of the plaintext length, so the capacity
+            // contract is settled before `seal_realtime` consumes a transmit sequence.
+            let required = plaintext_len
+                .checked_add(V3_PACKET_OVERHEAD)
+                .ok_or(Error::AadDemasiadoLargo)?;
+            unsafe {
+                require_output_capacity(required, out_packet_buf, out_packet_cap, out_packet_len)?
+            };
             let pkt = h.node.seal_realtime(pt, aad, now_ms)?;
             let raw = pkt.to_bytes();
+            debug_assert_eq!(raw.len(), required, "the v3 packet overhead moved");
             unsafe { write_output(&raw, out_packet_buf, out_packet_cap, out_packet_len) }
         })();
         match res {
@@ -286,14 +346,24 @@ pub unsafe extern "C" fn cn_mesh_seal_realtime(
 ///   reads of `aad_len` bytes and must carry byte-for-byte the AAD used at seal time, or the
 ///   authentication fails with -4. Both inputs are read-only and may overlap each other.
 /// - `out_plaintext_buf` must be valid for writes of `out_plaintext_cap` bytes, must not overlap
-///   either input or the handle, and **must already be large enough on the first call**: for a
-///   valid v3 packet the plaintext is exactly `packet_len - 58` bytes, so that capacity always
-///   suffices. This matters because authentication commits the anti-replay window *before* the
-///   capacity check: a too-small buffer returns -16 with the plaintext zeroized and discarded, and
-///   replaying the same packet then fails with -10 (`Repetido`). There is no safe
-///   probe-then-retry here; use `packet_len - 58`.
+///   either input or the handle, and a null pointer is only acceptable for reading the required
+///   size. The plaintext of a packet that passes authentication is exactly `packet_len - 58`
+///   bytes. That value is computed and checked **before** the packet is opened, so a too-small
+///   buffer returns -16 with the plaintext still unread and the anti-replay window untouched: the
+///   same packet, byte for byte, opens successfully on the retry with a buffer of the size the
+///   -16 reported. Size it with `packet_len - 58` on the first call if you prefer.
+/// - `packet_len < 58` cannot hold a v3 packet (42-byte header plus the 16-byte tag), so it is
+///   rejected as corrupt (-2) before any parsing, authentication or capacity check; a shorter
+///   buffer does not turn that into a -16.
+/// - Both length decisions above are reported **before** any parse, authentication or replay
+///   judgement, so on this path -16 is the first answer. A caller that passes an undersized
+///   buffer with a packet that is also corrupt (-2), of an unsupported version (-3), tampered (-4)
+///   or already seen (-10) now gets -16 plus the required length instead of that specific code;
+///   the specific code appears on the retry with a correctly sized buffer, which is why that
+///   retry is safe. Precedence, in order: null handle -16, null input pointer -16, `packet_len <
+///   58` -2, undersized output buffer -16, then the packet's own verdict.
 /// - `out_plaintext_len` must be non-null, writable for one naturally aligned `usize`, and
-///   distinct from `out_plaintext_buf`; it is written even on the -16 path.
+///   distinct from `out_plaintext_buf`; it is written on the -16 path.
 /// - A successful call returns the plaintext length, which is `0` for an empty plaintext: a
 ///   return value of `0` is success, not failure. Only negative values are errors.
 #[unsafe(no_mangle)]
@@ -316,8 +386,23 @@ pub unsafe extern "C" fn cn_mesh_open_realtime(
         let res = (|| -> Result<i32, Error> {
             let pkt_bytes = unsafe { slice_from_raw(packet_ptr, packet_len)? };
             let aad = unsafe { slice_from_raw(aad_ptr, aad_len)? };
+            // A v3 packet of `packet_len` bytes carries exactly `packet_len - 58` bytes of
+            // plaintext. Deciding that here — before the packet is opened and before the
+            // anti-replay window is committed — is what makes the -16 retryable.
+            let required = packet_len
+                .checked_sub(V3_PACKET_OVERHEAD)
+                .ok_or(Error::PaqueteCorrupto)?;
+            unsafe {
+                require_output_capacity(
+                    required,
+                    out_plaintext_buf,
+                    out_plaintext_cap,
+                    out_plaintext_len,
+                )?
+            };
             let pkt = Packet::from_bytes(pkt_bytes)?;
             let mut pt = h.node.open_realtime(&pkt, aad, now_ms)?;
+            debug_assert_eq!(pt.len(), required, "the v3 packet overhead moved");
             let r = unsafe {
                 write_output(&pt, out_plaintext_buf, out_plaintext_cap, out_plaintext_len)
             };
@@ -406,10 +491,10 @@ pub unsafe extern "C" fn cn_mesh_open_persisted(
 /// - `out_frame_len` must be non-null, naturally aligned, writable for one `usize`, and distinct
 ///   from `out_frame_buf`; it is written before the capacity check, so a too-small buffer (or a
 ///   null `out_frame_buf`) reports the exact frame size and returns -16.
-/// - Treat that -16 as fatal for the journal, not as a retryable probe: the chain head has
-///   already advanced to the hash of the frame the caller never received, so every later frame
-///   will fail to chain against what actually reached storage. Size the buffer with
-///   `130 + plaintext_len` on the first call.
+/// - That -16 is free: the check runs before the record is sealed and before the frame is
+///   appended, so neither a transmit sequence nor `head_sha256` moves. The retry with a buffer of
+///   the reported size therefore chains against the head the caller actually holds, and every
+///   later frame keeps chaining. Size with `130 + plaintext_len` if you prefer to compute it.
 /// - Returns the frame length (`> 0`) or a negative code.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cn_mesh_seal_wal_frame(
@@ -431,8 +516,17 @@ pub unsafe extern "C" fn cn_mesh_seal_wal_frame(
         let res = (|| -> Result<i32, Error> {
             let pt = unsafe { slice_from_raw(plaintext_ptr, plaintext_len)? };
             let aad = unsafe { slice_from_raw(aad_ptr, aad_len)? };
+            // Both mutations of this call — the sealed sequence and the journal chain head — sit
+            // behind this check, so a -16 leaves `head_sha256` byte-identical.
+            let required = plaintext_len
+                .checked_add(V3_PACKET_OVERHEAD + WAL_FRAME_OVERHEAD)
+                .ok_or(Error::AadDemasiadoLargo)?;
+            unsafe {
+                require_output_capacity(required, out_frame_buf, out_frame_cap, out_frame_len)?
+            };
             let pkt = h.node.seal_realtime(pt, aad, now_ms)?;
             let frame = h.wal.encode_append_frame(&pkt)?;
+            debug_assert_eq!(frame.len(), required, "the WAL frame overhead moved");
             unsafe { write_output(&frame, out_frame_buf, out_frame_cap, out_frame_len) }
         })();
         match res {
@@ -457,10 +551,10 @@ pub unsafe extern "C" fn cn_mesh_seal_wal_frame(
 /// - `out_state_len` must be non-null, writable for one naturally aligned `usize`, and distinct
 ///   from `out_state_buf`; it is written before the capacity check and therefore also on the -16
 ///   return.
-/// - That probe is **not** free: the commit happens before the capacity check, so a probing or
-///   under-sized call already advanced the in-memory container to a new generation and returned
-///   -16 with the bytes discarded. The next export writes the other slot, and the state the
-///   caller persisted earlier is one generation behind. Persist every successful export.
+/// - The size query is free, and the -16 is retryable: the exact blob size is computed before the
+///   commit that assigns the next generation, so a probing or under-sized call leaves both slots
+///   and both generation counters untouched. The retry with a buffer of the reported size
+///   advances the generation exactly once. Persist every successful export.
 /// - Returns the number of bytes written (`> 0`) or a negative code. The blob is caller-owned;
 ///   Rust frees nothing it wrote, and the caller must seal whatever it persists with its own
 ///   storage discipline (the blob is already encrypted with the node's wrap key).
@@ -478,8 +572,17 @@ pub unsafe extern "C" fn cn_mesh_export_dualslot_state(
         let h = unsafe { &mut *handle };
         let res = (|| -> Result<i32, Error> {
             let checkpoint = h.node.export_checkpoint(&h.wrap_key)?;
+            // `export_checkpoint` observes and mutates nothing, and the length of the blob the
+            // commit would produce is a pure function of this payload and the current slots. So
+            // the capacity is decided here, and the generation only moves once the caller can
+            // actually receive the bytes.
+            let required = h.dual_slot.blob_len_after_commit(checkpoint.len())?;
+            unsafe {
+                require_output_capacity(required, out_state_buf, out_state_cap, out_state_len)?
+            };
             h.dual_slot.commit_state(&checkpoint, &h.wrap_key)?;
             let bytes = h.dual_slot.to_bytes()?;
+            debug_assert_eq!(bytes.len(), required, "the dual-slot blob framing moved");
             unsafe { write_output(&bytes, out_state_buf, out_state_cap, out_state_len) }
         })();
         match res {

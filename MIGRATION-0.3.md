@@ -74,7 +74,57 @@ there broke crash recovery.
 reported zero tests. They now live in `tests/` and run. If you vendored or copied this crate's
 tests, they were not being executed for you either.
 
-### 1.6 Not fixed: the legacy ordered mode still deadlocks
+### 1.6 The C ABI's error paths no longer destroy state (behaviour change)
+
+Four FFI entry points used to report the required output length and *then* reject an undersized
+buffer, after they had already moved state. The consequences, all fixed in 0.3.0:
+
+- `cn_mesh_open_realtime` committed the anti-replay window before rejecting, so an undersized
+  buffer **lost the message permanently** — retrying returned `-10` (`Repetido`), because the
+  packet had already been accepted.
+- `cn_mesh_seal_wal_frame` advanced the journal chain head against a frame the caller never
+  received, so every later frame failed to chain against what reached storage.
+- `cn_mesh_export_dualslot_state` committed the next slot generation, leaving the on-disk copy a
+  generation behind.
+- `cn_mesh_seal_realtime` burned one sequence number per rejected call.
+
+All four now check capacity before touching anything, so **every `-16` is retryable** with the
+size it reports. If your binding treated `-16` as fatal, or retried `open_realtime` and worked
+around the `-10`, that workaround is unnecessary and can be removed — and a `-16` no longer needs
+to be treated as data loss.
+
+Four return-code precedence changes come with it, all on `cn_mesh_open_realtime`, because both
+length decisions are now made before the packet is parsed, authenticated or replay-checked:
+
+- a packet shorter than 58 bytes returns `-2` (packet too short) where 0.2.x returned `-3`
+  (version). No buffer of 58 bytes or fewer can hold a v3 packet, so this one does not depend on
+  the buffer at all and also happens with a correctly sized, empty one;
+- with an undersized buffer, a packet of an unsupported version returns `-16` where 0.2.x
+  returned `-3`;
+- with an undersized buffer, a tampered packet returns `-16` where 0.2.x returned `-4`
+  (authentication);
+- with an undersized buffer, an already-seen packet returns `-16` where 0.2.x returned `-10`
+  (`Repetido`).
+
+**`-16` is now the first answer on that path, and it is always retryable.** The packet's own
+verdict (the `-2`, `-3`, `-4` or `-10` above) still appears on the retry with a buffer of the size
+the `-16` reported, so a caller that branches on `-3` or `-4` for a packet it also under-sized
+will see `-16` on the first call and its usual code on the retry. No other entry point changed
+precedence: `cn_mesh_seal_realtime`, `cn_mesh_seal_wal_frame` and
+`cn_mesh_export_dualslot_state` derive the size from their own arguments, so they report `-16`
+only for a real capacity or null-pointer failure and everything else exactly as before.
+
+The Rust-side signatures gained `unsafe`, with a `# Safety` section per function; the exported C
+symbols, parameter lists and return codes did not otherwise move. Nothing changes for a C, C#,
+Java or TypeScript caller beyond the precedence points above and the fact that every `-16` is
+now retryable.
+
+One related error path is **not** repaired: an over-long AAD on `cn_mesh_seal_realtime` is still
+rejected with `-14` inside `ChronoMeshNode::seal_realtime`, after it has incremented `tx_seq`, so
+that call still burns one sequence. No capacity check can predict it, and fixing it would change
+the sequence numbering of an existing error path — recorded rather than worked around.
+
+### 1.7 Not fixed: the legacy ordered mode still deadlocks
 
 Two limits survive in the ordered channel, both inherited from 0.2.x:
 
@@ -220,9 +270,10 @@ bytes is asserting the wrong invariant.
 
 ## 8. Known issues in 0.3.0
 
-- `cargo clippy --all-targets` fails on `src/ffi.rs` alone, with 31 pre-existing
-  `not_unsafe_ptr_arg_deref` errors: the C ABI's `pub fn` entry points dereference raw pointers
-  in safe signatures. Not introduced by 0.3.0, not yet fixed.
+- `cargo clippy --all-targets -- -D warnings` is clean: 0 errors and 0 warnings. The 31
+  `not_unsafe_ptr_arg_deref` errors that 0.2.x and the early 0.3.0 tree carried in `src/ffi.rs`
+  are fixed by making the ten entry points `unsafe` with a `# Safety` section each, and the ABI
+  was proven unchanged.
 - The `pq` API has **no FFI surface and no bindings**. The C, C#, Java and TypeScript bindings
   cover the `CryptoNugget` API only.
 - Interoperability test vectors for wire v4 are not published yet; `docs/PROTOCOL.md` §10 states

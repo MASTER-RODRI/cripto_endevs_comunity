@@ -43,6 +43,16 @@ const SNAPSHOT_VERSION_V2: u8 = 2;
 const SNAPSHOT_VERSION_V3: u8 = 3;
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
+/// Bytes of a sealed slot that precede its ciphertext: the generation and the nonce.
+const SEALED_SLOT_HEADER_LEN: usize = 8 + NONCE_LEN;
+/// Bytes a sealed slot adds on top of its payload: the header plus the GCM tag, so a slot sealing
+/// an `n`-byte payload is exactly `SEALED_SLOT_OVERHEAD + n` bytes long. Not the size of a write
+/// that ends in a ciphertext: for that one use `SEALED_SLOT_HEADER_LEN`, or the tag is counted
+/// twice.
+const SEALED_SLOT_OVERHEAD: usize = SEALED_SLOT_HEADER_LEN + TAG_LEN;
+/// Bytes of a dual-slot blob that are not slot bodies: `MAGIC_DUAL`, both generations and both
+/// length prefixes (`to_bytes`).
+const DUAL_BLOB_OVERHEAD: usize = 4 + 8 + 4 + 8 + 4;
 const MIN_SNAPSHOT_LEN: usize = MAGIC_CNST.len() + 1 + NONCE_LEN + TAG_LEN;
 
 // ============================================================================
@@ -270,11 +280,7 @@ impl DualSlotContainer {
     /// Así, si el servidor se apaga a mitad del volcado a disco, la otra ranura —la última
     /// confirmada— no se está tocando y queda intacta.
     pub fn commit_state(&mut self, payload: &[u8], wrap_key: &[u8; 32]) -> Result<u64, Error> {
-        let next_gen = self
-            .generation_a
-            .max(self.generation_b)
-            .checked_add(1)
-            .ok_or(Error::Cifrado)?;
+        let next_gen = self.next_generation()?;
 
         let sealed = Self::seal_slot(next_gen, payload, wrap_key)?;
 
@@ -286,6 +292,42 @@ impl DualSlotContainer {
             self.generation_b = next_gen;
         }
         Ok(next_gen)
+    }
+
+    /// Generación que [`Self::commit_state`] asignaría a continuación. Pura: no muta nada.
+    fn next_generation(&self) -> Result<u64, Error> {
+        self.generation_a
+            .max(self.generation_b)
+            .checked_add(1)
+            .ok_or(Error::Cifrado)
+    }
+
+    /// Longitud exacta que devolvería [`Self::to_bytes`] después del próximo
+    /// [`Self::commit_state`] con un payload de `payload_len` bytes, **calculada sin mutar el
+    /// contenedor**.
+    ///
+    /// Existe porque `commit_state` es el único paso que mueve una generación, y un llamador que
+    /// debe dimensionar su buffer antes de recibir los bytes (la exportación FFI,
+    /// `cn_mesh_export_dualslot_state`) necesita rechazar el buffer insuficiente *antes* de ese
+    /// commit: con un `-16` nada se mueve y el mismo llamado puede reintentarse.
+    ///
+    /// `commit_state` sella en la ranura más vieja y `to_bytes` enmarca las dos, así que el
+    /// resultado es `DUAL_BLOB_OVERHEAD + SEALED_SLOT_OVERHEAD + payload_len` más la ranura que el
+    /// commit deja intacta. Las tres constantes son las mismas que usan `seal_slot` y `to_bytes`,
+    /// de modo que la cuenta no puede separarse del formato real.
+    pub(crate) fn blob_len_after_commit(&self, payload_len: usize) -> Result<usize, Error> {
+        let sealed = SEALED_SLOT_OVERHEAD
+            .checked_add(payload_len)
+            .ok_or(Error::AadDemasiadoLargo)?;
+        let untouched = if self.generation_a <= self.generation_b {
+            self.slot_b.len()
+        } else {
+            self.slot_a.len()
+        };
+        DUAL_BLOB_OVERHEAD
+            .checked_add(sealed)
+            .and_then(|total| total.checked_add(untouched))
+            .ok_or(Error::AadDemasiadoLargo)
     }
 
     /// Intenta recuperar la generación más reciente. Si la ranura más reciente se corrompió por un
@@ -329,7 +371,8 @@ impl DualSlotContainer {
         let len_a = u32::try_from(self.slot_a.len()).map_err(|_| Error::AadDemasiadoLargo)?;
         let len_b = u32::try_from(self.slot_b.len()).map_err(|_| Error::AadDemasiadoLargo)?;
 
-        let mut out = Vec::with_capacity(4 + 8 + 4 + self.slot_a.len() + 8 + 4 + self.slot_b.len());
+        let mut out =
+            Vec::with_capacity(DUAL_BLOB_OVERHEAD + self.slot_a.len() + self.slot_b.len());
         out.extend_from_slice(MAGIC_DUAL);
         out.extend_from_slice(&self.generation_a.to_be_bytes());
         out.extend_from_slice(&len_a.to_be_bytes());
@@ -400,7 +443,7 @@ impl DualSlotContainer {
             )
             .map_err(|_| Error::Cifrado)?;
 
-        let mut out = Vec::with_capacity(8 + NONCE_LEN + ciphertext.len());
+        let mut out = Vec::with_capacity(SEALED_SLOT_HEADER_LEN + ciphertext.len());
         out.extend_from_slice(&generation.to_be_bytes());
         out.extend_from_slice(nonce_ga.as_slice());
         out.extend_from_slice(&ciphertext);
@@ -408,7 +451,7 @@ impl DualSlotContainer {
     }
 
     fn open_slot(slot_bytes: &[u8], wrap_key: &[u8; 32]) -> Result<(u64, Vec<u8>), Error> {
-        if slot_bytes.len() < 8 + NONCE_LEN + TAG_LEN {
+        if slot_bytes.len() < SEALED_SLOT_OVERHEAD {
             return Err(Error::PaqueteCorrupto);
         }
         let generation = u64::from_be_bytes(slot_bytes[..8].try_into().unwrap());
