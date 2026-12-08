@@ -274,9 +274,23 @@ bytes is asserting the wrong invariant.
   `not_unsafe_ptr_arg_deref` errors that 0.2.x and the early 0.3.0 tree carried in `src/ffi.rs`
   are fixed by making the ten entry points `unsafe` with a `# Safety` section each, and the ABI
   was proven unchanged.
-- The `pq` API has **no FFI surface and no bindings**. The C, C#, Java and TypeScript bindings
-  cover the `CryptoNugget` API only.
-- Interoperability test vectors for wire v4 are not published yet; `docs/PROTOCOL.md` §10 states
-  this explicitly and tracks it. Until they exist, "conformant second implementation" is a goal,
-  not an established fact.
-- No external security audit. See `SECURITY.md`.
+- The `pq` API now has a **C ABI**: 26 symbols, the four opaque handles, 14 error codes and a
+  working usage sketch in `bindings/c/cryptonugget.h`. The C#, Java and TypeScript wrappers
+  still cover the `CryptoNugget` API only, so a managed caller needs those extended before it can
+  reach the Double Ratchet.
+- **One-time prekeys are consumed before the handshake verifies.** A well-framed message that
+  names a one-time prekey spends it even if its confirmation or transcript signature then fails,
+  so an initiator can burn one prekey per message it sends. The cost is availability, never
+  confidentiality: when a responder runs out of one-time prekeys the handshake degrades to the
+  signed-prekey-only form, which §5 supports and which keeps authentication and the PQ hybrid
+  exchange while losing only the one-time forward secrecy. Signal accepts the same trade-off,
+  and the fix — a reserve/commit split on the prekey store — is recorded as future work rather
+  than patched late in this branch.
+- Interoperability vectors for wire v4 **are** published: `tests/vectors/ratchet_v4.json`, 34
+  vectors in five groups, 21 verified by the default suite and 13 sending-side ones behind
+  `--features test-vectors`. `docs/PROTOCOL.md` §10 states what each group pins and which four
+  g1 values remain crate-emitted rather than document-derived.
+- No external security audit, and no coverage-guided fuzz run: the nine fuzz targets in `fuzz/`
+  could not be linked against libFuzzer on Windows (no ASan runtime in the MSVC toolset), so what
+  ran is a deterministic mutation sweep — 681M inputs, zero panics. `fuzz/README.md` records the
+  six exact host failures. See `SECURITY.md`.
