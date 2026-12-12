@@ -62,19 +62,27 @@ public final class CryptoNuggetTest {
             expect("the parser reads the timestamp", header.timestampMs == 1_000L);
 
             // Associated data is authenticated, not ignored.
+            //
+            // Each rejection below gets a **fresh** packet. Opening an already-accepted packet again
+            // is refused as a replay before the AEAD runs, so reusing one would test the replay
+            // window instead of the associated data — the first version of this test made exactly
+            // that mistake and CI caught it on check 14.
             byte[] aad = CryptoNuggetBridge.utf8("tenant:acme");
             byte[] withAad = bridge.sealRealtime(sender, CryptoNuggetBridge.utf8("secret"), aad, 2_000L);
             expect("matching associated data opens", bridge.openRealtime(receiver, withAad, aad, 2_000L).length > 0);
+
+            byte[] freshForWrongAad = bridge.sealRealtime(sender, CryptoNuggetBridge.utf8("secret"), aad, 3_000L);
             expect(
                     "wrong associated data is refused with CN_ERR_AUTH_FAILED",
-                    failureCode(() -> bridge.openRealtime(receiver, withAad, CryptoNuggetBridge.utf8("tenant:globex"), 2_000L))
+                    failureCode(() -> bridge.openRealtime(
+                                    receiver, freshForWrongAad, CryptoNuggetBridge.utf8("tenant:globex"), 3_000L))
                             == CryptoNuggetBridge.CN_ERR_AUTH_FAILED);
 
-            byte[] tampered = packet.clone();
+            byte[] tampered = bridge.sealRealtime(sender, CryptoNuggetBridge.utf8("payload"), null, 4_000L);
             tampered[tampered.length - 1] ^= 0x7F;
             expect(
                     "a tampered tag is refused",
-                    failureCode(() -> bridge.openRealtime(receiver, tampered, null, 1_000L))
+                    failureCode(() -> bridge.openRealtime(receiver, tampered, null, 4_000L))
                             == CryptoNuggetBridge.CN_ERR_AUTH_FAILED);
 
             expect(
