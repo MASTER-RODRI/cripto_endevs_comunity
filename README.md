@@ -41,9 +41,10 @@ use cripto_endevs_comunity::{CryptoNugget, MasterSeed, Role};
 let seed = MasterSeed::generate();
 
 // 2. Transfer the seed to the other side over a SECURE, EPHEMERAL channel.
-//    The token below is equivalent to the root key — never log it.
-let token = seed.export_for_transfer();
-let seed_peer = MasterSeed::from_transfer_token(&token).unwrap();
+//    The token below IS the root key in text form — never log it, never put it in a URL.
+//    `export_transfer_token` returns a `TransferToken`: wiped on drop, redacted `Debug`, no `Clone`.
+let token = seed.export_transfer_token();
+let seed_peer = MasterSeed::from_transfer_token(token.as_str()).unwrap();
 
 // 3. Each side instantiates with its explicit role.
 let mut alice = CryptoNugget::new(&seed,      Role::Initiator);
@@ -214,7 +215,8 @@ Requirements:
 |-----------------------------------------------------------|-------------------------------------------------------|
 | `MasterSeed::generate()`                                  | New seed from `OsRng`.                                |
 | `MasterSeed::from_transfer_token(&str)`                   | Import a seed shared via secure channel.              |
-| `seed.export_for_transfer()`                              | Export the seed as a base64 token (handle as secret). |
+| `seed.export_transfer_token()`                            | Export the seed as a `TransferToken`: zeroized on drop, redacted `Debug`, not `Clone`. A root key in text form. |
+| `seed.export_for_transfer()`                              | **Deprecated.** Same bytes as a `String`, which cannot be zeroized. |
 | `CryptoNugget::new(&seed, role)`                          | Default context.                                      |
 | `CryptoNugget::new_with_context(&seed, role, b"app/v1")`  | Domain-separated context (recommended in real apps).  |
 | `nug.cifrar(&str)` / `nug.cifrar_bytes(&[u8])`            | Encrypt + ratchet TX. Returns base64 wire-v2 packet.  |
@@ -579,7 +581,8 @@ Two honest limits, both documented in `fuzz/README.md`:
 Before shipping anything that uses CryptoNugget, confirm:
 
 - [ ] Seeds are generated with `MasterSeed::generate()` (or from a verified high-entropy source).
-- [ ] Transfer tokens (`export_for_transfer`) are sent over a **secure, ephemeral** channel — never logs, URLs, analytics, screenshots, or persistent storage you don't control.
+- [ ] Transfer tokens (`export_transfer_token`) are sent over a **secure, ephemeral** channel — never logs, URLs, analytics, screenshots, or persistent storage you don't control.
+- [ ] You treat a token as a **root key**: anyone who reads it derives the whole session. A URL is **never** a secure channel, and the `nugget://` helpers (`generar_enlace_invitacion`, `extraer_semilla_de_enlace`) exist only behind the opt-in `insecure-invite-url` feature and should not be used.
 - [ ] You call `new_with_context` with a stable, app-specific context (e.g., `b"myapp/chat/v1"`).
 - [ ] The two sides agree on roles: exactly one `Initiator`, exactly one `Responder`.
 - [ ] Your transport delivers packets **in order**. If it can't, `ReplayWindowChannel`

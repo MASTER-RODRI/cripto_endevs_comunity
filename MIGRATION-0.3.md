@@ -10,10 +10,15 @@ replaced, not migrated.
 
 Normative protocol reference for the new module: [`docs/PROTOCOL.md`](./docs/PROTOCOL.md).
 
-**0.3.0 is not published on crates.io yet** — the registry has up to `0.2.1`, which is the
-symmetric-only library without the `pq` module. Until 0.3.0 is released, this guide describes code
-you get from the repository, not from `cargo add`. See the install section of
-[`README.md`](./README.md#install) for both dependency lines.
+**`0.3.0` and `0.3.1` are published on crates.io** (both 2026-12-08, `0.3.1` the default), and
+`0.3` contains the whole `pq` module. The oldest line still on the registry is `0.2.1`, the
+symmetric-only library without `pq`. What follows describes `0.3.0` and applies unchanged to
+`0.3.1`, which is a documentation-only release: same code, same API, same wire format. See the
+install section of [`README.md`](./README.md#install) for the dependency line.
+
+For the unreleased changes on `security/hardening-0.4` — the transfer token and the gated invite
+URL — read [§9](#9-unreleased-04-the-transfer-token-and-the-gated-invite-url) before you upgrade a
+codebase that calls `export_for_transfer` or the `nugget://` helpers.
 
 ---
 
@@ -314,3 +319,86 @@ bytes is asserting the wrong invariant.
   could not be linked against libFuzzer on Windows (no ASan runtime in the MSVC toolset), so what
   ran is a deterministic mutation sweep — 681M inputs, zero panics. `fuzz/README.md` records the
   six exact host failures. See `SECURITY.md`.
+
+---
+
+## 9. Unreleased (0.4): the transfer token and the gated invite URL
+
+Two public-API changes land on `security/hardening-0.4`. They are breaking at the source level and
+neither changes the wire format: no packet layout, no snapshot format, no `pq` wire v4 byte moves.
+Both exist for one reason: the previous API could hand the root seed to a place that cannot wipe it.
+
+### 9.1 `MasterSeed::export_for_transfer()` is deprecated
+
+`export_for_transfer()` returned a plain `String`. A `String` cannot be zeroized: once the base64
+root key is in that allocation it stays in the allocator's memory until the block is reused, and
+nothing in the type system says it was a secret.
+
+The replacement is `MasterSeed::export_transfer_token()`, which returns a **`TransferToken`**:
+
+| Property | Old (`String`) | New (`TransferToken`) |
+| --- | --- | --- |
+| Wiped on drop | no | yes — held in a `Zeroizing<String>` |
+| `Debug` output | the key bytes | `TransferToken(<redacted>)` |
+| `Clone` | yes | no, deliberately |
+| Equality | `==` on bytes | constant time via `subtle::ConstantTimeEq` |
+| Only way to read it | any `String` API | `as_str()`, or `into_zeroizing_string()` for ownership |
+
+**What to change:**
+
+```rust
+// before
+let token: String = seed.export_for_transfer();
+let peer = MasterSeed::from_transfer_token(&token)?;
+
+// after
+let token = seed.export_transfer_token();
+let peer = MasterSeed::from_transfer_token(token.as_str())?;
+```
+
+`export_for_transfer()` still compiles — it is marked `#[deprecated]` with a note that says the
+`String` cannot be zeroized — so an upgrade is a warning, not a hard error. Treat the warning as an
+action item.
+
+**One rule survives the change and matters more than the type:** a token is the root key in text
+form. `TransferToken` protects its own memory and nothing about where you send it. Do not copy
+`as_str()` into a `String`, a `Vec<u8>` or a format string, because none of those wipe themselves,
+and do not write the token to a log, a URL, an analytics event, a clipboard or a screenshot. See
+[`docs/ATTACK-CASES.md`](./docs/ATTACK-CASES.md) entry A5 for three real cases of exactly that.
+
+### 9.2 `generar_enlace_invitacion` and `extraer_semilla_de_enlace` are behind `insecure-invite-url`
+
+Both helpers are now compiled only when the caller enables the `insecure-invite-url` feature, which
+is **not** on by default:
+
+```toml
+cripto_endevs_comunity = { version = "0.3", features = ["insecure-invite-url"] }
+```
+
+They are also deprecated on top of the gate. A default build does not contain them at all, so code
+that calls either function fails to compile until it either adds the feature or — the intended
+migration — switches to a `TransferToken` over an ephemeral authenticated channel.
+
+The reason is not stylistic. `generar_enlace_invitacion` put the base64 root seed in the query
+string of a `nugget://` URL. A URL is copied into browser and shell history, server access logs, the
+`Referer` header and any SDK that records the current view, and no memory hygiene in this crate
+reaches those copies — the secret has already left. That is the same mechanism as the `salt-api`
+eauth token in a query string, the Datadog RUM view URL that carried a live password-reset token,
+and the OpenClaw gateway's `?token=` endpoints, all recorded in
+[`docs/ATTACK-CASES.md`](./docs/ATTACK-CASES.md) A5a–A5c.
+
+**What to change:** delete the invite-link flow. Provision the peer with a `TransferToken` delivered
+by a channel that is ephemeral and authenticated, and compare nothing in the URL. If you must keep
+calling the helpers, enabling the feature is an explicit statement that you accept the leak path;
+the crate cannot clean up after it.
+
+### 9.3 What this section does not change
+
+- No wire-format change, in the legacy modes or in `pq` wire v4. Peers running `0.3.1` and peers
+  built from `security/hardening-0.4` interoperate byte for byte.
+- No snapshot or sealed-state format change. Existing v1/v2/v3 snapshots and sealed ratchet blobs
+  keep their restore semantics (§1.2, §6).
+- No error-code change **from these two API changes**: the FFI error codes listed in §1.6 are
+  unaffected by the transfer token and the invite-URL gate. (Other work on the same branch does add
+  one code — `Error::LimiteMensajesPorClave`, `-32`, raised by `ReplayWindowChannel` once a static
+  key reaches its message cap. It is not part of this section and is recorded where that change is.)

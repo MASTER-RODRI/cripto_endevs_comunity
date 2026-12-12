@@ -15,6 +15,12 @@ We aim to acknowledge reports within 7 days and to publish a fix or mitigation w
 
 CryptoNugget is a small symmetric, authenticated channel between **two parties** that already share a 256-bit master seed.
 
+[`docs/ATTACK-CASES.md`](./docs/ATTACK-CASES.md) is the companion register: dated, sourced records of
+real incidents elsewhere, each mapped to the mechanism in this crate that the incident would have
+defeated or that already defends against it, with the exposure marked implemented, open or out of
+scope. Read it next to this policy. It is a design-review input, not a compliance claim, and this
+crate has had no external audit.
+
 ### What it protects against
 
 - **Passive eavesdropping** of message contents (AES-256-GCM confidentiality).
@@ -101,17 +107,18 @@ material encrypted with AES-256-GCM. Treat them as sensitive encrypted backups:
 
 ## Supported Versions
 
-Only the latest published release receives security fixes. **As of this branch, crates.io publishes
-up to `0.2.1`; the `0.3.0` this repository documents has not been published yet**, so until it is
-released, 0.3.0 reaches anyone only through the repository. The crate is pre-1.0 and the wire
-format may evolve in future minor versions. The on-the-wire `version` byte is reserved for
-explicit format migrations.
+Only the latest published release receives security fixes. **The registry publishes `0.3.0` and
+`0.3.1`, both on 2026-12-08, and `0.3.1` is the default version** (`0.3.1` was a documentation-only
+release: same code, same API, same wire format as `0.3.0`). The crate is pre-1.0 and the wire format
+may evolve in future minor versions. The on-the-wire `version` byte is reserved for explicit format
+migrations.
 
-**The published `0.2.1` does not contain the post-quantum `pq` module at all** — no PQXDH, no
-Double Ratchet, no wire v4, no sealed ratchet state. Installing `cripto_endevs_comunity = "0.2"`
-from crates.io gets the symmetric library described in the first half of this policy, whose entire
-security boundary is the secrecy of `MasterSeed`. Everything this document says about `pq` applies
-to the unreleased 0.3.0 branch only.
+**The `0.2.x` line does not contain the post-quantum `pq` module at all** — no PQXDH, no Double
+Ratchet, no wire v4, no sealed ratchet state. The newest `0.2.x` on the registry is `0.2.1`, so
+installing `cripto_endevs_comunity = "0.2"` gets the symmetric library described in the first half
+of this policy, whose entire security boundary is the secrecy of `MasterSeed`. `0.3` from crates.io
+contains the whole `pq` module, so everything this document says about `pq` applies to the default
+version.
 
 ## Cryptographic Inventory
 

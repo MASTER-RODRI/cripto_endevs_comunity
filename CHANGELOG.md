@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 
+## [Unreleased]
+
+### Changed
+
+- **`MasterSeed::export_transfer_token()` replaces `export_for_transfer()`, which is now
+  deprecated.** The old call returned a plain `String` that cannot be zeroized: once the base64 root
+  key was in that allocation it stayed in the allocator's memory until the block was reused. The new
+  return type is `TransferToken`, a zeroizing buffer that wipes on drop, redacts in `Debug`
+  (`TransferToken(<redacted>)`), is deliberately not `Clone`, and compares in constant time via
+  `subtle` (`src/seed.rs`). `as_str()` is the only way to read the bytes, so a grep finds every place
+  a token can escape. `export_for_transfer()` stays reachable for source compatibility, carrying a
+  deprecation note that says why it should not be used.
+- **The `nugget://` invite helpers now require the opt-in `insecure-invite-url` feature.**
+  `CryptoNugget::generar_enlace_invitacion` embedded the root seed in a URL query string, where
+  browser and shell history, server access logs, the `Referer` header and analytics SDKs copy it
+  outside any memory hygiene this crate can perform; `extraer_semilla_de_enlace` parsed it back. Both
+  are behind a non-default feature and deprecated on top of the gate, so a default build does not
+  contain them at all. Transfer a `TransferToken` over an ephemeral authenticated channel instead.
+  See [`docs/ATTACK-CASES.md`](./docs/ATTACK-CASES.md) entry A5.
+- **Four acceptance comparisons are now constant-time.** The `chrono` modes compared the derived
+  nonce against the wire nonce with `!=` in both `open_realtime` and `open_persisted_record`, and the
+  X25519 low-order check in `src/pq/handshake.rs` and `src/pq/ratchet.rs` compared a shared secret
+  against all-zero with `==`. Byte-slice comparison short-circuits at the first differing byte, which
+  turns a stream of forged packets into a byte-at-a-time oracle on secret-derived material. All four
+  now use `subtle::ConstantTimeEq`; `subtle` was already in the graph through `aes-gcm` and is now a
+  direct dependency so the guarantee is not an accident of a transitive one.
+
 ## [0.3.1] - 2026-12-08
 
 Documentation only. No code, no API and no wire format changed; the crate is byte-identical to

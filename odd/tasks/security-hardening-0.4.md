@@ -38,16 +38,25 @@ any format change requires a version bump and a migration entry.
 
 | ID | Specs | Route | State | Commit |
 | --- | --- | --- | --- | --- |
-| T1 | S1, S4, S6 | inline | done | pending-record |
-| T2 | S2, S4 | inline | pending | — |
-| T3 | S3 | inline | pending | — |
-| T4 | S5 | inline | pending | — |
-| T5 | S3 (fuzz corpus) | pending | — | — |
+| T1 | S1, S4, S6 | inline | done | `c8eec2b` |
+| T2 | S2, S4 | inline | done | `d5c2b62` |
+| T3 | S3 | inline | done | `e89c1fe` |
+| T4 | S5 | delegated (gentle-ai-worker) | in progress | — |
+| T5 | S3 (fuzz corpus) | inline | done | `e89c1fe` |
 | T6 | replay: hard message cap per key | pending | — | — |
-| T7 | envelope: no replay defence at all | pending | — | — |
+| T7 | envelope: no replay defence at all | pending (blocked on T6 owning `src/error.rs`) | — | — |
 | T8 | `accept_initial`: no attempt budget / OPK rate limit | pending | — | — |
-| T9 | FFI: panic collapses into `-16`, `cn_mesh_new` returns bare NULL | pending | — | — |
-| T10 | bindings: `Io = -17` drift, Java/TS have no native glue | pending | — | — |
+| T9 | FFI: panic collapses into `-16`, `cn_mesh_new` returns bare NULL | pending (blocked on T6 owning `src/error.rs`) | — | — |
+| T10 | bindings: `Io = -17` drift, Java/TS have no native glue | **partially done**: drift fixed and `.class` artifacts removed | `40dae3b` |
+
+### Slice boundary
+
+Three commits, 555 authored changed lines since `origin/main` (lock files excluded), so the ~400
+line slice is exceeded and the delivery shape for publishing must be chosen deliberately. The
+natural split is already the commit boundary: `c8eec2b` is the only commit that changes a public
+API contract, `d5c2b62` is self-contained crypto, and `e89c1fe` is CI and policy configuration
+that touches no Rust. T4 adds documentation only. Publishing is the user's decision and is not
+part of this branch.
 
 ## Log
 
