@@ -31,6 +31,8 @@ export enum CryptoNuggetErrorCode {
   LimiteMensajesPorClave = -32,
   /** A panic was caught at the FFI boundary: a crate bug, not a caller error. */
   Panico = -33,
+  /** Exclusive and shared calls overlapped on one handle: do not mix them, do not free during a call. */
+  UsoConcurrente = -34,
 }
 
 export interface PacketV3Header {

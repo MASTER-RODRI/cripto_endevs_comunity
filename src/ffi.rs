@@ -28,6 +28,7 @@
 
 use std::panic::catch_unwind;
 use std::slice;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::packet::{TAG_LEN, V3_HEADER_LEN};
 use crate::{ChronoMeshNode, ChronoWalJournal, DualSlotContainer, Error, MasterSeed, Packet};
@@ -68,6 +69,100 @@ pub struct CnMeshHandle {
     wrap_key: [u8; 32],
     dual_slot: DualSlotContainer,
     wal: ChronoWalJournal,
+    /// Estado de acceso en runtime. `0` es libre, `1..=N` son N lectores concurrentes, y
+    /// [`WRITER`] es un escritor exclusivo. Ver [`CnMeshHandle::enter`].
+    state: AtomicUsize,
+}
+
+/// Centinela de escritor exclusivo. Ningún contador de lectores puede llegar acá porque está muy
+/// por encima de cualquier número realista de llamadas simultáneas.
+const WRITER: usize = usize::MAX;
+
+/// Cómo entra una llamada al handle.
+#[derive(Clone, Copy)]
+enum Access {
+    /// Equivalente a `&CnMeshHandle`. Varias a la vez, por contrato.
+    Shared,
+    /// Equivalente a `&mut CnMeshHandle`. Una sola, y nunca junto a una compartida.
+    Exclusive,
+}
+
+/// Guard de liberación automática del acceso adquirido.
+struct HandleAccess {
+    handle: *mut CnMeshHandle,
+    exclusive: bool,
+}
+
+impl Drop for HandleAccess {
+    fn drop(&mut self) {
+        // `self.handle` vino de `enter`, que ya verificó que no es nulo y que el handle sigue vivo
+        // mientras este guard exista: liberarlo es del llamador, y el llamador no puede liberar
+        // mientras el guard vive sin violar el mismo contrato que este guard existe para atrapar.
+        let state = unsafe { &(*self.handle).state };
+        if self.exclusive {
+            state.store(0, Ordering::Release);
+        } else {
+            state.fetch_sub(1, Ordering::Release);
+        }
+    }
+}
+
+impl CnMeshHandle {
+    /// Adquiere acceso **antes** de que el llamador forme `&`/`&mut` sobre el handle.
+    ///
+    /// Ese orden es lo que hace que esto prevenga el aliasing en vez de solo detectarlo: el contrato
+    /// de este ABI ya distinguía las cuatro entradas compartidas (`cn_mesh_seal_realtime`,
+    /// `cn_mesh_open_realtime`, `cn_mesh_open_persisted`, `cn_mesh_get_integrity_sha256`) de las
+    /// tres exclusivas (`cn_mesh_seal_wal_frame`, `cn_mesh_export_dualslot_state`,
+    /// `cn_mesh_import_dualslot_state`) y de `cn_mesh_free`, pero nada lo hacía cumplir: un
+    /// llamador de C que mezclaba las dos clases tenía una carrera de datos, no un error. Ahora
+    /// tiene `-34`.
+    ///
+    /// No hace falta (ni conviene) un `PhantomData<Cell<()>>`: las cuatro compartidas **deben*
+    /// poder correr en paralelo, así que `Sync` es el modelo correcto y un `!Sync` habría mentido
+    /// sobre el diseño.
+    unsafe fn enter(handle: *const CnMeshHandle, access: Access) -> Result<HandleAccess, Error> {
+        if handle.is_null() {
+            return Err(Error::FfiParametroInvalido);
+        }
+        // Único cast del archivo: las entradas compartidas reciben `*const` y las exclusivas `*mut`,
+        // y este guard solo escribe el `AtomicUsize` de acceso, nunca el handle por él.
+        let handle = handle as *mut CnMeshHandle;
+        let state = unsafe { &(*handle).state };
+        match access {
+            Access::Exclusive => {
+                state
+                    .compare_exchange(0, WRITER, Ordering::AcqRel, Ordering::Acquire)
+                    .map_err(|_| Error::UsoConcurrente)?;
+                Ok(HandleAccess {
+                    handle,
+                    exclusive: true,
+                })
+            }
+            Access::Shared => {
+                let mut current = state.load(Ordering::Acquire);
+                loop {
+                    if current == WRITER {
+                        return Err(Error::UsoConcurrente);
+                    }
+                    match state.compare_exchange_weak(
+                        current,
+                        current + 1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => {
+                            return Ok(HandleAccess {
+                                handle,
+                                exclusive: false,
+                            });
+                        }
+                        Err(actual) => current = actual,
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Drop for CnMeshHandle {
@@ -326,6 +421,7 @@ unsafe fn mesh_new_core(
         wrap_key,
         dual_slot: DualSlotContainer::new(),
         wal: ChronoWalJournal::new(),
+        state: AtomicUsize::new(0),
     })))
 }
 
@@ -350,10 +446,19 @@ unsafe fn mesh_new_core(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cn_mesh_free(handle: *mut CnMeshHandle) {
     let _ = catch_unwind(|| {
-        if !handle.is_null() {
-            unsafe {
-                drop(Box::from_raw(handle));
-            }
+        if handle.is_null() {
+            return;
+        }
+        // Liberar exige acceso exclusivo: soltar el `Box` mientras otra llamada lo está usando es
+        // un use-after-free, no una carrera. Si hay una llamada en vuelo, esta función **no libera**
+        // y el handle se fuga a propósito: una fuga es un bug que se nota y se acota, un
+        // use-after-free en una librería que maneja claves no se nota y no se acota. El contrato
+        // documentado ya prohibía esto; ahora tampoco corrompe memoria.
+        if unsafe { CnMeshHandle::enter(handle, Access::Exclusive) }.is_err() {
+            return;
+        }
+        unsafe {
+            drop(Box::from_raw(handle));
         }
     });
 }
@@ -404,6 +509,10 @@ pub unsafe extern "C" fn cn_mesh_seal_realtime(
         if handle.is_null() {
             return Error::FfiParametroInvalido.to_ffi_code();
         }
+        let _access = match unsafe { CnMeshHandle::enter(handle, Access::Shared) } {
+            Ok(access) => access,
+            Err(error) => return error.to_ffi_code(),
+        };
         let h = unsafe { &*handle };
         let res = (|| -> Result<i32, Error> {
             let pt = unsafe { slice_from_raw(plaintext_ptr, plaintext_len)? };
@@ -477,6 +586,10 @@ pub unsafe extern "C" fn cn_mesh_open_realtime(
         if handle.is_null() {
             return Error::FfiParametroInvalido.to_ffi_code();
         }
+        let _access = match unsafe { CnMeshHandle::enter(handle, Access::Shared) } {
+            Ok(access) => access,
+            Err(error) => return error.to_ffi_code(),
+        };
         let h = unsafe { &*handle };
         let res = (|| -> Result<i32, Error> {
             let pkt_bytes = unsafe { slice_from_raw(packet_ptr, packet_len)? };
@@ -549,6 +662,10 @@ pub unsafe extern "C" fn cn_mesh_open_persisted(
         if handle.is_null() {
             return Error::FfiParametroInvalido.to_ffi_code();
         }
+        let _access = match unsafe { CnMeshHandle::enter(handle, Access::Shared) } {
+            Ok(access) => access,
+            Err(error) => return error.to_ffi_code(),
+        };
         let h = unsafe { &*handle };
         let res = (|| -> Result<i32, Error> {
             let pkt_bytes = unsafe { slice_from_raw(packet_ptr, packet_len)? };
@@ -607,6 +724,10 @@ pub unsafe extern "C" fn cn_mesh_seal_wal_frame(
         if handle.is_null() {
             return Error::FfiParametroInvalido.to_ffi_code();
         }
+        let _access = match unsafe { CnMeshHandle::enter(handle, Access::Exclusive) } {
+            Ok(access) => access,
+            Err(error) => return error.to_ffi_code(),
+        };
         let h = unsafe { &mut *handle };
         let res = (|| -> Result<i32, Error> {
             let pt = unsafe { slice_from_raw(plaintext_ptr, plaintext_len)? };
@@ -664,6 +785,10 @@ pub unsafe extern "C" fn cn_mesh_export_dualslot_state(
         if handle.is_null() {
             return Error::FfiParametroInvalido.to_ffi_code();
         }
+        let _access = match unsafe { CnMeshHandle::enter(handle, Access::Exclusive) } {
+            Ok(access) => access,
+            Err(error) => return error.to_ffi_code(),
+        };
         let h = unsafe { &mut *handle };
         let res = (|| -> Result<i32, Error> {
             let checkpoint = h.node.export_checkpoint(&h.wrap_key)?;
@@ -718,6 +843,10 @@ pub unsafe extern "C" fn cn_mesh_import_dualslot_state(
         if handle.is_null() {
             return Error::FfiParametroInvalido.to_ffi_code();
         }
+        let _access = match unsafe { CnMeshHandle::enter(handle, Access::Exclusive) } {
+            Ok(access) => access,
+            Err(error) => return error.to_ffi_code(),
+        };
         let h = unsafe { &mut *handle };
         let res = (|| -> Result<i32, Error> {
             let raw = unsafe { slice_from_raw(state_ptr, state_len)? };
@@ -759,6 +888,10 @@ pub unsafe extern "C" fn cn_mesh_get_integrity_sha256(
         if handle.is_null() || out_sha256_32.is_null() {
             return Error::FfiParametroInvalido.to_ffi_code();
         }
+        let _access = match unsafe { CnMeshHandle::enter(handle, Access::Shared) } {
+            Ok(access) => access,
+            Err(error) => return error.to_ffi_code(),
+        };
         let h = unsafe { &*handle };
         let sha = h.node.current_integrity_sha256();
         unsafe {

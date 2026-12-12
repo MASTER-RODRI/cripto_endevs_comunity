@@ -35,6 +35,11 @@ public final class CryptoNuggetBridge {
      * con los mismos argumentos, reportalo.
      */
     public static final int CN_ERR_PANIC = -33;
+    /**
+     * Acceso concurrente incompatible al handle: una operación exclusiva encontró una compartida
+     * en vuelo, o al revés. No mezcle las dos clases y no libere con llamadas en vuelo.
+     */
+    public static final int CN_ERR_CONCURRENT_USE = -34;
 
     /**
      * Metadatos extraídos de la cabecera Wire v3 sin necesidad de descifrar el paquete.

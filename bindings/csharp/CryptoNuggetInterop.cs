@@ -44,7 +44,10 @@ namespace CryptoNugget.Interop
         LimiteMensajesPorClave = -32,
         // A panic was caught at the FFI boundary: a crate bug, not a caller error. Do not retry
         // with the same arguments; report it.
-        Panico = -33
+        Panico = -33,
+        // Exclusive and shared calls overlapped on one handle: do not mix them, and do not free
+        // while a call is in flight.
+        UsoConcurrente = -34
     }
 
     public sealed class CryptoNuggetException : Exception

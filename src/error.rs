@@ -45,6 +45,13 @@ pub enum Error {
     /// atrapa un bug de índices es indistinguible de un puntero nulo, y el llamador reintenta en
     /// lugar de reportar.
     Panico,
+    /// Acceso incompatible detectado en runtime: una operación exclusiva encontró una compartida en
+    /// vuelo, o una compartida encontró un escritor.
+    ///
+    /// El contrato de la ABI ya distinguía `&` de `&mut` (cuatro entradas compartidas contra tres
+    /// exclusivas más `cn_mesh_free`), pero nada lo hacía cumplir: mezclar las dos clases era una
+    /// carrera de datos silenciosa. Este código la convierte en un error reportable.
+    UsoConcurrente,
     /// Error de entrada/salida (I/O) en disco o almacenamiento persistente.
     Io(String),
     /// Tope de mensajes por clave alcanzado: el canal ya no cifra ni descifra más con esta clave y
@@ -83,6 +90,7 @@ impl Error {
             // `-33` es el pánico capturado. Fuera del rango `pq` (`-17..-30`) y después de `-31`/`-32`
             // para no reordenar ningún código ya publicado.
             Error::Panico => -33,
+            Error::UsoConcurrente => -34,
         }
     }
 }
@@ -136,6 +144,10 @@ impl std::fmt::Display for Error {
             Error::Panico => write!(
                 f,
                 "Pánico capturado en la frontera FFI (fallo interno del crate, no del llamador)"
+            ),
+            Error::UsoConcurrente => write!(
+                f,
+                "Acceso concurrente incompatible al handle: no mezcle operaciones exclusivas con compartidas ni libere con llamadas en vuelo"
             ),
             Error::Io(e) => write!(f, "Error de entrada/salida (I/O) en almacenamiento: {}", e),
             Error::LimiteMensajesPorClave => write!(

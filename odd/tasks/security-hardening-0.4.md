@@ -231,3 +231,23 @@ mode's contract.
   protect only this crate's own callers while breaking `UnwindSafe` in all nine `catch_unwind` sites
   and forcing `AssertUnwindSafe` everywhere. Considered, attempted, reverted, reasoning recorded on
   the struct.
+
+**L15** (T14, correcting my own reasoning) — after closing T9 I recorded that making `CnMeshHandle`
+`!Sync` had been correctly rejected. That justification was incomplete, and the better fix I then
+proposed in its place — a plain "in use" flag — was **wrong**, which reading the contract showed:
+
+- `src/ffi.rs:360-367` states explicitly that the four shared entry points **may run concurrently**
+  on one handle. So `!Sync` was not merely invisible to C callers; it would have contradicted the
+  documented design, and `Sync` is the accurate model. The rejection was right for a better reason
+  than the one recorded.
+- A single binary "busy" flag would have serialised those four functions and broken a documented
+  feature. The correct shape is reader-writer, which is what `CnMeshHandle::enter` implements: `0`
+  free, `1..=N` readers, `usize::MAX` writer. It is acquired **before** the caller forms the
+  reference, which is what turns detection into prevention.
+- `cn_mesh_free` refuses to free under contention and leaks on purpose. A leak is bounded and
+  visible; a use-after-free in a library holding key material is neither.
+
+`tests/pr18` pins both directions: 4 threads × 25 shared seals all succeed (the property that must
+not regress, and the one a naive mutex would have broken), overlapping exclusive calls yield only
+success or `-34` and leave the handle usable afterwards (proving the writer flag is released on every
+path, including refusals), and all five surfaces know `-34`.
