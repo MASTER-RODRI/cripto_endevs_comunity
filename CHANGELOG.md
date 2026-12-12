@@ -18,7 +18,7 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   `[Symbol.dispose]`; Java through Project Panama (`java.lang.foreign`, JDK 22+) with no JNI glue
   and no C compilation step. Two new CI jobs build the library and run each suite against it, so a
   binding that stops working breaks the build instead of the consumer. Neither guesses a library
-  path: it comes from `CRYPTONUGET_LIBRARY` or an explicit argument.
+  path: it comes from `CRYPTONUGGET_LIBRARY` or an explicit argument.
 - **`SeenPackets`, a bounded replay guard for `StatelessEnvelope`.** The envelope mode is stateless
   by design and therefore cannot refuse a replay on its own: resending a packet yields the same
   plaintext because there is no state to remember it. The crate only warned about this. `SeenPackets`

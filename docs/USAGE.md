@@ -360,7 +360,7 @@ library path in `CRYPTONUGGET_LIBRARY`:
 ```typescript
 import { loadNative, MeshNode, V3_PACKET_OVERHEAD } from "./cryptonugget.ts";
 
-const native = loadNative(); // reads CRYPTONUGET_LIBRARY
+const native = loadNative(); // reads CRYPTONUGGET_LIBRARY
 const seed = native.generateMasterSeed();
 
 using alice = MeshNode.open(native, seed, null, /* nodeId */ 1, 1n, 60_000n);
@@ -383,7 +383,7 @@ cd bindings/typescript && npm ci && npx tsc --noEmit && node --test
 ### Java
 
 `bindings/java` uses Project Panama (`java.lang.foreign`), so it needs **JDK 22+** and no JNI glue,
-no `System.loadLibrary` and no C compilation step. It reads the same `CRYPTONUGET_LIBRARY` variable.
+no `System.loadLibrary` and no C compilation step. It reads the same `CRYPTONUGGET_LIBRARY` variable.
 
 ```java
 try (CryptoNuggetBridge bridge = CryptoNuggetBridge.loadFromEnvironment()) {
@@ -406,7 +406,7 @@ A negative return becomes a `CryptoNuggetBridge.CryptoNuggetException` carrying 
 
 ```bash
 cd bindings/java && javac -d . CryptoNuggetBridge.java CryptoNuggetTest.java \
-  && CRYPTONUGET_LIBRARY=../../target/release/libcripto_endevs_comunity.so \
+  && CRYPTONUGGET_LIBRARY=../../target/release/libcripto_endevs_comunity.so \
      java --enable-native-access=ALL-UNNAMED -cp . com.endevs.cryptonugget.CryptoNuggetTest
 ```
 

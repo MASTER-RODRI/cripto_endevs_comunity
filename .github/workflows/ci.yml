@@ -472,5 +472,5 @@ jobs:
       - name: run the binding against the library just built
         working-directory: bindings/java
         env:
-          CRYPTONUGET_LIBRARY: ${{ github.workspace }}/target/release/libcripto_endevs_comunity.so
+          CRYPTONUGGET_LIBRARY: ${{ github.workspace }}/target/release/libcripto_endevs_comunity.so
         run: java --enable-native-access=ALL-UNNAMED -cp . com.endevs.cryptonugget.CryptoNuggetTest

@@ -14,7 +14,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -156,6 +156,30 @@ test("releasing twice is safe, and using a freed node is not", () => {
 
 test("a seed of the wrong length is refused before anything native happens", () => {
   assert.throws(() => MeshNode.open(native, new Uint8Array(31), null, 1, 1n, 60_000n), RangeError);
+});
+
+test("the library variable is spelled the same in the code, the CI and the docs", () => {
+  // This cost a CI round: the workflow exported `CRYPTONUGET_LIBRARY` (one G) while the binding
+  // reads `CRYPTONUGGET_LIBRARY` (two), so the Java job failed with "not set" against an env var
+  // that was visibly set. The code is the source of truth; every document that mentions the
+  // variable must match it.
+  const documents = [
+    join(repositoryRoot, ".github", "workflows", "ci.yml"),
+    join(repositoryRoot, "docs", "USAGE.md"),
+  ];
+
+  for (const document of documents) {
+    assert.ok(existsSync(document), `${document} must exist`);
+    const text = readFileSync(document, "utf8");
+    assert.ok(
+      text.includes(LIBRARY_PATH_ENV),
+      `${document} must spell the variable ${LIBRARY_PATH_ENV}`,
+    );
+    assert.ok(
+      !text.includes("CRYPTONUGET_LIBRARY"),
+      `${document} still carries the one-G misspelling`,
+    );
+  }
 });
 
 test("the native name table is reachable from the binding", () => {
