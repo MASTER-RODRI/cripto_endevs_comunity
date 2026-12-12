@@ -25,9 +25,18 @@
  *   `rc === 0` as the only success would misread every decryption as a failure.
  * - **A rejected call consumes nothing.** `-16` never spends a message number and never commits a
  *   receive plan, so the retry opens the same packet instead of reporting a replay.
- * - **No secret getters, one exception.** `PqIdentity.exportSeed()` is the single 128-byte secret this
- *   ABI returns, because an application cannot persist or migrate an identity without it. Sessions
- *   are sealed state (ciphertext) only.
+ * - **No secret getters, one exception.** Within `cn_pq_*`, `PqIdentity.exportSeed()` is the only
+ *   call that returns secret material: an application cannot persist or migrate an identity without
+ *   it. Sessions are sealed state (ciphertext) only. (`cn_generate_master_seed`, which belongs to the
+ *   symmetric surface, also returns a seed — see `SECURITY.md` for the whole ABI.)
+ *
+ * - **Fixed-size inputs are checked here, because the native side cannot.** The ABI reads a constant
+ *   width from several pointers — 32 bytes for every X25519 key, 128 for an identity seed — and has
+ *   no way to learn how long the caller's buffer really was. Passing a shorter `Uint8Array` is
+ *   therefore not "a small key": it is a pointer whose following bytes belong to somebody else, and
+ *   a bundle built from it would carry them, signed, to every peer that fetched it. Every such
+ *   argument is length-checked in this module before the call, and `pq.fixed-size-inputs.test.ts`
+ *   pins it.
  *
  * ## Where zeroization stops (C5)
  *
@@ -719,6 +728,14 @@ export class PqPreKeyBundle extends Owned<PqPreKeyBundleHandle> {
           `got ${signedPreKeySecret.length}`,
       );
     }
+    // `cn_pq_prekey_bundle_new` copies 32 bytes from this pointer unconditionally. Without the check
+    // a short buffer hands it heap residue, which is then signed into a bundle peers fetch.
+    if (oneTimePreKey !== undefined && oneTimePreKey.publicKey.length !== PQ_SIZES.x25519KeyBytes) {
+      throw new RangeError(
+        `one-time prekey public key must be exactly ${PQ_SIZES.x25519KeyBytes} bytes, ` +
+          `got ${oneTimePreKey.publicKey.length}`,
+      );
+    }
     const handle = native.preKeyBundleNew(
       identity[HANDLE]("create bundle"),
       signedPreKeyId,
@@ -798,6 +815,14 @@ export class PqSession extends Owned<PqSessionHandle> {
       message: Uint8Array;
     },
   ): PqSession {
+    // `cn_pq_accept_initial` reads exactly 32 bytes from this pointer; same reason as the bundle's
+    // one-time prekey above. Without it, a 5-byte secret reached the decoder and surfaced as -4.
+    if (options.signedPreKeySecret.length !== PQ_SIZES.x25519KeyBytes) {
+      throw new RangeError(
+        `signed prekey secret must be exactly ${PQ_SIZES.x25519KeyBytes} bytes, ` +
+          `got ${options.signedPreKeySecret.length}`,
+      );
+    }
     const handle = native.acceptInitial({
       responder: options.responder[HANDLE]("accept"),
       signedPreKeyId: options.signedPreKeyId,

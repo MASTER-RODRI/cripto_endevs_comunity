@@ -21,6 +21,8 @@
     "cryptonugget.ts",
     "cryptonugget.test.ts",
     "pq.ts",
-    "pq.conformance.test.ts"
+    "pq.conformance.test.ts",
+    "pq.fixed-size-inputs.test.ts",
+    "pq.roundtrip.test.ts"
   ]
 }
