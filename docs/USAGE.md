@@ -341,9 +341,9 @@ What a binding must do:
 
 ---
 
-## 8. The Node and Java bindings
+## 8. The Node, Java and C# bindings
 
-Both load the shared library this crate builds. They call into it; they are not header parsers.
+All three load the shared library this crate builds. They call into it; they are not header parsers.
 
 Build the library first, then point the binding at it — **neither guesses a path**, because loading an
 unexpected `.so` into a process that handles keys is worse than failing loudly:
@@ -373,6 +373,52 @@ console.log(new TextDecoder().decode(bob.open(packet, null, 1_000n))); // hello
 
 Failures arrive as `CryptoNuggetError` carrying `code` (the ABI code), `operation`, and `nativeName`.
 `loadNative(path)` takes an explicit path when you would rather not use the environment.
+
+The post-quantum surface lives in its own module, `pq.ts`, and reuses the library `loadNative()`
+already opened:
+
+```typescript
+import { loadNative } from "./cryptonugget.ts";
+import { PqIdentity, PqPreKeyBundle, PqPreKeyStore, PqSession, loadPq } from "./pq.ts";
+
+const pq = loadPq(loadNative().raw); // reads CRYPTONUGGET_LIBRARY, same as the mesh surface
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+// Bob publishes a bundle. Its one-time prekey stays inside the store as a secret.
+using bob = PqIdentity.generate(pq);
+using bobStore = PqPreKeyStore.create(pq);
+const opkPublic = bobStore.generate(1);
+const spkSecret = crypto.getRandomValues(new Uint8Array(32));
+using bundle = PqPreKeyBundle.create(pq, bob, 9, spkSecret, { publicKey: opkPublic, id: 1 });
+
+// Alice sees the bundle as a wire would deliver it: bytes only, verified on parse.
+using served = PqPreKeyBundle.fromBytes(pq, bundle.toBytes());
+// Compare served.fingerprint() with Bob's out-of-band value HERE. A parsed bundle is not an
+// authenticated bundle (docs/PROTOCOL.md §3.4).
+
+using alice = PqIdentity.generate(pq);
+const initiated = PqSession.initiate(pq, alice, served);
+using aliceSession = initiated.session;
+using bobSession = PqSession.accept(pq, {
+  responder: bob,
+  signedPreKeyId: 9,
+  signedPreKeySecret: spkSecret,
+  oneTimePreKeys: bobStore,
+  message: initiated.message,
+});
+
+const packet = aliceSession.seal(encoder.encode("hello"), null);
+// The responder has no sending chain until it receives one message, so this first receive is what
+// turns the session into a two-way channel.
+console.log(decoder.decode(bobSession.open(packet, null))); // hello
+const reply = bobSession.seal(encoder.encode("hi back"), null);
+console.log(decoder.decode(aliceSession.open(reply, null))); // hi back
+```
+
+`pq.conformance.test.ts` checks this wrapper against `tests/vectors/ratchet_v4.json` — the published
+vectors, byte for byte — and `pq.roundtrip.test.ts` drives the parts no vector can pin. Every handle is
+freed once with `free()` or `using`; a second `free()` is a no-op rather than a double free.
 
 Test and type-check it:
 
@@ -410,18 +456,42 @@ cd bindings/java && javac -d . CryptoNuggetBridge.java CryptoNuggetTest.java \
      java --enable-native-access=ALL-UNNAMED -cp . com.endevs.cryptonugget.CryptoNuggetTest
 ```
 
-Both bindings run in CI against the library built from the same commit (`.github/workflows/ci.yml`,
-jobs `bindings-node` and `bindings-java`), so a binding that stops working breaks the build rather
-than the consumer.
+### C#
+
+`bindings/csharp` uses `P/Invoke` over the same ABI (`net8.0`, `SafeHandle` for deterministic
+release, `Span<byte>` throughout). The harness resolves the `DllImport` name onto the exact file you
+name, so nothing is searched:
+
+```bash
+cd bindings/csharp
+CRYPTONUGGET_LIBRARY=../../target/release/libcripto_endevs_comunity.so \
+  dotnet run --project CryptoNuggetTest.csproj
+```
+
+```csharp
+using var alice = new ChronoMeshClient(seed, "my-app", nodeId: 1, bootEpoch: 1);
+using var bob = new ChronoMeshClient(seed, "my-app", nodeId: 2, bootEpoch: 1);
+
+byte[] packet = alice.SealRealtime(Encoding.UTF8.GetBytes("hello"), [], nowMs: 1_000);
+string opened = Encoding.UTF8.GetString(bob.OpenRealtime(packet, [], nowMs: 1_000));
+```
+
+Every failure throws `CryptoNuggetException` carrying `ErrorCode`. `SaveStateAtomicallyToDisk` and
+`RestoreStateFromDisk` write the dual-slot checkpoint with `FileOptions.WriteThrough`, which is what
+makes it survive an abrupt power loss rather than merely a clean exit.
+
+All three bindings run in CI against the library built from the same commit
+(`.github/workflows/ci.yml`, jobs `bindings-node`, `bindings-java` and `bindings-csharp`), so a
+binding that stops working breaks the build rather than the consumer.
 
 ### What these bindings do **not** cover
 
-Both wrap only the symmetric `cn_mesh_*` surface. The post-quantum module — PQXDH, the Double
-Ratchet, forward secrecy, post-compromise security, signed prekeys — has **no typed wrapper** in
-Java, TypeScript or C#; those 25 `cn_pq_*` symbols are exported, so a caller can bind them by hand,
-but nothing convenient exists yet. The .NET wrapper covers the symmetric surface too and has no CI
-job, so it is unverified. The full capability matrix, the platform caveats and the pending work are
-in [`../bindings/README.md`](../bindings/README.md).
+TypeScript wraps both halves: `cryptonugget.ts` for the symmetric `cn_mesh_*` surface and `pq.ts` for
+the post-quantum one. **Java and C# wrap only the symmetric surface.** The post-quantum module — PQXDH,
+the Double Ratchet, forward secrecy, post-compromise security, signed prekeys — has no typed wrapper
+in either; those 26 `cn_pq_*` symbols are exported, so a caller can bind them by hand, but the
+convenient layer does not exist yet. The full capability matrix, the platform caveats, what the vectors
+can and cannot prove, and the pending work are in [`../bindings/README.md`](../bindings/README.md).
 
 ## See also
 

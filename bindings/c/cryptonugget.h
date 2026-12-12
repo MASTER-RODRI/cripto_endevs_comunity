@@ -266,7 +266,8 @@ int32_t cn_pq_prekey_store_new(CnPqPreKeyStore** out_store);
 void    cn_pq_prekey_store_free(CnPqPreKeyStore* store);
 
 /* Generates a key under id and writes its 32-byte public half. The secret stays
- * inside the store; -27 if id is already held, -28 if it was consumed. */
+ * inside the store; -27 if id is already held, -26 if it was consumed. (-28 is
+ * CN_ERR_PQ_STALE_STATE, which has nothing to do with prekeys.) */
 int32_t cn_pq_prekey_store_generate(CnPqPreKeyStore* store, uint32_t id,
                                     uint8_t* out_buf, size_t out_cap, size_t* out_len);
 

@@ -4,13 +4,16 @@ The crate is Rust. Every other language calls the **same `cdylib`** through the 
 reimplemented. That makes "can I use this from X?" a question about the **binding layer**, not about
 the crypto.
 
-The library exports **36 symbols**:
+The library exports **37 symbols**:
 
 | Family | Count | What it is |
 | --- | --- | --- |
 | `cn_generate_master_seed` | 1 | 32 bytes from the operating system CSPRNG |
 | `cn_mesh_*` | 10 | The symmetric surface: `ChronoMeshNode` — AES-256-GCM, AAD, replay window, clock drift, WAL frames, dual-slot state |
-| `cn_pq_*` | 25 | The post-quantum surface: identity, signed prekeys, one-time prekeys, PQXDH handshake, Double Ratchet, sealed state |
+| `cn_pq_*` | 26 | The post-quantum surface: identity, signed prekeys, one-time prekeys, PQXDH handshake, Double Ratchet, sealed state — plus `cn_pq_error_name` |
+
+The `cn_pq_*` family is 25 **operations** plus one naming helper. It exists only in a build with the
+default-on `pq` feature: `--no-default-features` exports none of it.
 
 ## Coverage matrix
 
@@ -20,26 +23,52 @@ still exported, so a caller can bind them by hand)
 | Language | Symmetric (`cn_mesh_*`) | Post-quantum (`cn_pq_*`) | Binding | Verified by |
 | --- | --- | --- | --- | --- |
 | **Rust** | ✅ | ✅ | native API | full suite in CI |
-| **C / C++** | ✅ | ✅ | `c/cryptonugget.h` — all 36 prototypes | FFI tests in CI |
+| **C / C++** | ✅ | ✅ | `c/cryptonugget.h` — all 37 prototypes | FFI tests in CI |
+| **TypeScript / Node** | ✅ | ✅ | `typescript/cryptonugget.ts` + `typescript/pq.ts` (koffi, Node 22.6+) | CI job `bindings-node`, **and conformance to the published vectors** |
 | **Java** | ✅ | ❌ | `java/CryptoNuggetBridge.java` (Panama FFM, JDK 22+) | CI job `bindings-java` |
-| **TypeScript / Node** | ✅ | ❌ | `typescript/cryptonugget.ts` (koffi, Node 22.6+) | CI job `bindings-node` **and locally** |
-| **.NET / C#** | ⚠️ | ❌ | `csharp/CryptoNuggetInterop.cs` (P/Invoke) | **nothing** — no CI job |
+| **.NET / C#** | ✅ | ❌ | `csharp/CryptoNuggetInterop.cs` (P/Invoke) | CI job `bindings-csharp` |
 
 ### What this means in practice
 
-- **Java and Node today** give you a working authenticated channel: generate a seed, create a node,
-  seal and open packets. That is the crate's original product, and it is tested against the real
-  shared library.
-- **The post-quantum module is Rust-only or C-only.** PQXDH, the Double Ratchet, forward secrecy,
-  post-compromise security and signed prekeys have **no typed wrapper** in Java, TypeScript or C#.
-  The 25 `cn_pq_*` symbols *are* exported, so a caller can bind them by hand — the gap is the
-  convenient layer, not the capability.
-- **C# is the weakest link.** The wrapper targets the correct ABI but nothing executes it: there is
-  no .NET CI job. Treat it exactly as Java and TypeScript were before their jobs existed — a promise,
-  not a verification.
+- **TypeScript is now at full parity.** `pq.ts` wraps identity, the one-time-prekey store, bundles,
+  PQXDH, both ratchet directions and sealed state. It is not "covered": it is checked against the
+  bytes this crate publishes. `pq.conformance.test.ts` replays vector groups `g1`, `g2` and `g5` from
+  `tests/vectors/ratchet_v4.json` — the same file the Rust suite pins and the `vectors` CI job refuses
+  to let drift — and asserts byte equality for identities, fingerprints, bundles, the responder side of
+  the handshake, and all nine documented refusals. `pq.roundtrip.test.ts` drives what no vector can:
+  the initiator side, both directions of the ratchet, empty payloads, AAD, sealed-state restore and the
+  rollback floor.
+- **Java and C#** give you a working authenticated channel: generate a seed, create a node, seal and
+  open packets. That is the crate's original product, and it is tested against the real shared library.
+- **The post-quantum module still has no typed wrapper in Java or C#.** The 26 `cn_pq_*` symbols *are*
+  exported, so a caller can bind them by hand — the gap is the convenient layer, not the capability.
 - **CI exercises the bindings on Linux only.** The crate builds `.dylib` and `.dll` (the test matrix
-  runs on Windows), but `bindings-node` and `bindings-java` run on `ubuntu-latest`, so the binding
-  code paths on macOS and Windows are untested.
+  runs on Windows), but the three binding jobs run on `ubuntu-latest`, so the binding code paths on
+  macOS and Windows are untested.
+
+### What a binding cannot prove from the vectors
+
+Being precise about this is the difference between a verified claim and a comfortable one:
+
+- **`g2` is replayed from the responder side only.** `cn_pq_initial_message` draws its ephemeral X25519
+  key and its ML-KEM encapsulation seed from the operating system, and no exported symbol accepts
+  either as an input. The published `initial_message` bytes are therefore fed to
+  `cn_pq_accept_initial`; reproducing the initiator's bytes is impossible from outside Rust.
+- **`g3` is not replayed.** Its vectors pin intermediate chain values, and no `cn_pq_*` call exposes a
+  message key. Replaying it would mean reimplementing the ratchet in the consumer's language, which
+  would test the reimplementation.
+- **`g4` cannot be replayed without `cargo test --features test-vectors`**, because its sending half
+  needs the deterministic seam that the release guard forbids in a release build.
+
+`pq.conformance.test.ts` asserts the group set and its feature gates, so it cannot quietly start
+claiming coverage it does not have.
+
+### A contract the `cn_pq_*` surface does not enforce
+
+`CnMeshHandle` carries a runtime reader-writer guard: mixing shared and exclusive calls on one handle
+returns `-34` instead of racing. **The `cn_pq_*` handles have no such guard.** The distinction there is
+`const` versus mutable in the signature, and violating it is undefined behaviour, not an error code.
+A binding must keep one session per task rather than share a handle between concurrent calls.
 
 ## Building and testing
 
@@ -63,26 +92,36 @@ cd bindings/typescript
 npm ci && npx tsc --noEmit && node --test
 ```
 
-**C#**: `bindings/csharp/CryptoNuggetInterop.cs` is a `P/Invoke` wrapper; there is no build or test
-target in this repository yet.
+**C#** (the .NET 8 SDK; the project targets `net8.0`):
 
-Neither the Java nor the TypeScript binding guesses a library path: it comes from the
-`CRYPTONUGGET_LIBRARY` environment variable or an explicit argument. Loading an unexpected library
-into a process that handles keys is worse than failing loudly.
+```bash
+cd bindings/csharp
+CRYPTONUGGET_LIBRARY=../../target/release/libcripto_endevs_comunity.so \
+  dotnet run --project CryptoNuggetTest.csproj
+```
+
+None of the three guesses a library path: it comes from `CRYPTONUGGET_LIBRARY` or an explicit
+argument, and the C# harness resolves the `DllImport` name onto exactly that file rather than letting
+the runtime search. Loading an unexpected library into a process that handles keys is worse than
+failing loudly.
 
 ## Pending work, in the order that reduces risk fastest
 
-1. **A `bindings-csharp` CI job** (`actions/setup-dotnet`). Cheapest item, and it turns the one
-   unverified binding into a checked one.
-2. **Extend the bindings to `cn_pq_*`** — identity, prekey bundle, `initial_message`,
-   `accept_initial`, session `seal`/`open`, sealed state. Start with TypeScript: it is the only one of
-   the three whose toolchain is available locally, so it can be proven before it is pushed.
-3. **Run the binding jobs on Windows and macOS** so the `.dll` and `.dylib` paths stop being theory.
+1. **Extend Java to `cn_pq_*`** — identity, prekey bundle, `initial_message`, `accept_initial`,
+   session `seal`/`open`, sealed state. TypeScript is the template: the same surface, the same vectors,
+   the same round trip. Panama FFM needs `MemorySegment` mapping for the out-parameters, which is the
+   only part that is more work than koffi.
+2. **Extend C# to `cn_pq_*`** — now the cheapest of the two, because `bindings-csharp` exists and the
+   wrapper is a `P/Invoke` declaration per symbol.
+3. **Run the three binding jobs on Windows and macOS** so the `.dll` and `.dylib` paths stop being
+   theory.
 
 ## See also
 
-- [`../docs/USAGE.md`](../docs/USAGE.md) §8 — usage examples for the Java and Node bindings.
+- [`../docs/USAGE.md`](../docs/USAGE.md) §8 — usage examples for the Node, Java and C# bindings.
 - [`../docs/PROTOCOL.md`](../docs/PROTOCOL.md) — the normative wire and ratchet specification behind
   the `cn_pq_*` symbols.
-- [`../SECURITY.md`](../SECURITY.md) — threat model, and the limits the `pq` module documents about
-  itself.
+- [`../tests/vectors/ratchet_v4.json`](../tests/vectors/ratchet_v4.json) — the conformance vectors the
+  TypeScript binding is checked against.
+- [`../SECURITY.md`](../SECURITY.md) — threat model, the FFI boundary where zeroization stops, and the
+  limits the `pq` module documents about itself.

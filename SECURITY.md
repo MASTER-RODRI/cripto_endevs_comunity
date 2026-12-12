@@ -149,3 +149,33 @@ audited. That is not a footnote for this crate: because every `pq` chain key des
 hybrid session key, a break of ML-KEM takes every recorded `pq` message with it, and a
 memory-safety bug there would sit outside any hybrid-composition argument. See §9 of
 `docs/PROTOCOL.md`.
+
+## Key Material Across the FFI Boundary
+
+The C ABI returns exactly **one secret**: `cn_pq_identity_seed()`, the 128-byte identity seed,
+exported because an application cannot persist or migrate an identity without it — anyone holding
+those bytes *is* that identity. Everything else the boundary returns is a public key, a fingerprint, a
+signature, or sealed state, which is ciphertext.
+
+Zeroization is a guarantee **inside** the crate. `zeroize` wipes the root key, both chain keys, the
+ratchet secret and every cached skipped key when a `CnPqSession` is dropped, and the same holds for
+identities, bundles and the one-time-prekey store. That guarantee stops at the ABI boundary, and a
+binding cannot extend it:
+
+| Runtime | The 128-byte seed lands in | Can the caller zeroize it? |
+| --- | --- | --- |
+| Rust | a `Vec`/array the crate owns | yes, on drop |
+| C | a caller-provided buffer | yes, the caller owns it |
+| Java | a `byte[]` | best effort: `Arrays.fill` overwrites *this* copy, and the FFM layer may have produced others |
+| Node / TypeScript | a `Uint8Array` | best effort: `fill(0)`, but V8 may move or copy the buffer and temporary copies can outlive the call |
+| .NET / C# | a `byte[]` | `CryptographicOperations.ZeroMemory` clears this array; marshalling may have copied it |
+
+So a binding that exports an identity seed should treat it as a value with a short life it cannot
+fully control: import it, derive what you need, overwrite the array, and do not hold it in long-lived
+state or log it. This is a limit of the host language, documented rather than glossed over. No other
+`cn_pq_*` call returns key material, which is what keeps the exposure to one known call site.
+
+The same asymmetry is why the `cn_pq_*` handles have **no runtime concurrency guard**. `CnMeshHandle`
+can return `-34` when shared and exclusive calls overlap because its state is behind one mutex; the pq
+handles encode that contract in `&` versus `&mut` and leave the enforcement to the caller's type
+system, which a foreign runtime does not have. Keep one session per task.

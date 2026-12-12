@@ -10,6 +10,24 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 
 ### Added
 
+- **The post-quantum surface is usable from TypeScript, and proven against the published vectors.**
+  `bindings/typescript/pq.ts` wraps all 26 `cn_pq_*` symbols — identity, one-time-prekey store, signed
+  prekey bundles, PQXDH, both ratchet directions and sealed session state — with typed classes, a
+  documented ownership model and a `PqErrorCode` table for the `-17..-30` code space. Two new suites
+  make that a verification rather than a promise: `pq.conformance.test.ts` replays vector groups `g1`,
+  `g2` and `g5` from `tests/vectors/ratchet_v4.json` and asserts byte equality for identities,
+  fingerprints, bundles, the responder side of the handshake and all nine documented refusals;
+  `pq.roundtrip.test.ts` pins what no vector can — the initiator side (unpinnable, because
+  `cn_pq_initial_message` draws its ephemeral key and ML-KEM seed from the OS), both ratchet
+  directions, empty payloads, AAD, sealed-state restore and the `-28` rollback floor. Before this,
+  `bindings/README.md` described the 25 pq operations as "Rust-only or C-only".
+- **The C# binding is executed instead of described.** `bindings/csharp` carried a correct `P/Invoke`
+  wrapper that nothing in this repository ever loaded, which the bindings README called "a promise, not
+  a verification". `CryptoNuggetTest.csproj` plus `CryptoNuggetTest.cs` run eight checks against the
+  real `cdylib` — seed generation, a sealed round trip, AAD and tamper refusals, the integrity digest,
+  a dual-slot checkpoint restored through disk, and double disposal — and the new `bindings-csharp` CI
+  job runs them on every push. The harness resolves the `DllImport` name onto exactly the file
+  `CRYPTONUGGET_LIBRARY` names, so the runtime probe order is never consulted.
 - **Working Node/TypeScript and Java bindings, exercised in CI.** `bindings/typescript` was an error
   enum plus a header parser and an `interface` describing exports that nothing loaded;
   `bindings/java` was a header parser with no `native` method and no loader. Neither could seal or
@@ -102,6 +120,15 @@ version they had just downloaded. crates.io renders the README from the publishe
 only way to correct that page was a release that changes nothing else.
 
 ### Fixed
+
+- **`bindings/c/cryptonugget.h` named the wrong code for a consumed one-time prekey.**
+  `cn_pq_prekey_store_generate` documented `-28` (which is `CN_ERR_PQ_STALE_STATE`, the sealed-state
+  rollback floor) where the implementation returns `-26` (`CN_ERR_PQ_PREKEY_ALREADY_USED`). A binding
+  author following the header would have handled the wrong failure.
+- **`bindings/README.md` undercounted the exported symbols.** It said 36 and described the `cn_pq_*`
+  family as 25; the `cdylib` exports 37, because the family includes `cn_pq_error_name`. Verified
+  against `nm -D --defined-only target/release/libcripto_endevs_comunity.so`.
+
 
 - **README `## Install` now matches the registry**: `0.3` from crates.io contains the whole `pq`
   module, and the git-dependency detour is gone.
