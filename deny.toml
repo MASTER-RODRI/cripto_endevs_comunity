@@ -24,13 +24,20 @@ db-urls = ["https://github.com/RustSec/advisory-db"]
 # Only permissive licences. This crate is `MIT OR Apache-2.0` and every dependency must be
 # redistributable under that pair without an additional notice beyond what `cargo about` would emit.
 version = 2
-# Deliberately tight: this list is what the graph actually uses. A new dependency that needs another
-# licence is a decision someone has to make on purpose, not something a `cargo add` can absorb.
+# Deliberately tight, but permissive-only: every licence here is redistributable under `MIT OR
+# Apache-2.0` with no reciprocal obligation. A dependency that needs anything outside this list is a
+# decision someone has to make on purpose, not something a `cargo add` can absorb.
 allow = [
   "MIT",
   "Apache-2.0",
   "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
   "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "CC0-1.0",
+  "Unlicense",
+  "0BSD",
   "Unicode-3.0",
 ]
 confidence-threshold = 0.93

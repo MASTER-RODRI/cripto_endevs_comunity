@@ -132,12 +132,16 @@ uniqueness did not.
 - **Mapping:** this crate uses `u64` for every sequence and counter: the packet sequence is a
   `u64` (`src/packet.rs:41`) serialized big-endian into the header (`src/packet.rs:53`), and the
   chrono sequence is an `AtomicU64` (`src/modes/chrono.rs:148`, advanced at
-  `src/modes/chrono.rs:223`). It refuses to wrap rather than truncate: `src/modes/chrono.rs:224`
-  burns the final value by returning `Error::Cifrado` at `seq == u64::MAX`. The ordered channel
-  returns `Error::Cifrado` on sequence overflow instead of wrapping (`README.md`, "Reliability
-  properties").
-- **Status: implemented.** The counter is 64-bit end to end and the terminal value is a hard error,
-  not a wrap.
+  `src/modes/chrono.rs:223`). The chrono counter **does wrap**: `fetch_add` returns the previous
+  value and a `u64::MAX` increment rolls it to `0`. What protects the wire is that the guard reads
+  that returned value and returns `Error::Cifrado` at `seq == u64::MAX`
+  (`src/modes/chrono.rs:224-226`), so the wrapped `0` is never used to seal a packet and no
+  `(node_id, epoch, seq)` tuple is re-emitted. The channel is dead at that point by design; the
+  real defence is the 64-bit width, which makes the wrap unreachable in practice at roughly 2^64
+  sends. The ordered channel returns `Error::Cifrado` on sequence overflow instead of wrapping
+  (`README.md`, "Reliability properties").
+- **Status: implemented.** The counter is 64-bit end to end, the terminal value is a hard error, and
+  the wrapped value is never sealed into a packet.
 
 ## A4 — Rust ecosystem supply-chain compromises (four dated waves)
 

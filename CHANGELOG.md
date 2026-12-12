@@ -16,8 +16,10 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   return type is `TransferToken`, a zeroizing buffer that wipes on drop, redacts in `Debug`
   (`TransferToken(<redacted>)`), is deliberately not `Clone`, and compares in constant time via
   `subtle` (`src/seed.rs`). `as_str()` is the only way to read the bytes, so a grep finds every place
-  a token can escape. `export_for_transfer()` stays reachable for source compatibility, carrying a
-  deprecation note that says why it should not be used.
+  a token can escape. `export_for_transfer()` is **no longer in a default build**: it lives behind
+  the opt-in `insecure-string-export` feature, because a `String` cannot be zeroized and a
+  deprecation lint is not a gate. A caller mid-migration turns the feature on deliberately; it is
+  removed in 0.5.
 - **The `nugget://` invite helpers now require the opt-in `insecure-invite-url` feature.**
   `CryptoNugget::generar_enlace_invitacion` embedded the root seed in a URL query string, where
   browser and shell history, server access logs, the `Referer` header and analytics SDKs copy it
@@ -32,6 +34,21 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   turns a stream of forged packets into a byte-at-a-time oracle on secret-derived material. All four
   now use `subtle::ConstantTimeEq`; `subtle` was already in the graph through `aes-gcm` and is now a
   direct dependency so the guarantee is not an accident of a transitive one.
+- **`ReplayWindowChannel` now enforces the AES-GCM nonce ceiling, and that adds a new error code
+  `-32`.** The mode draws a random 96-bit nonce per packet under a static per-direction key, so the
+  birthday bound puts a nonce collision in reach at roughly 2^32 packets — and a collision is a total
+  break, not a degradation (CVE-2026-26014 class). `MAX_MESSAGES_PER_KEY` (2^30, exported from the
+  crate root) is now a hard stop on send and on receive. Reaching it returns
+  `Error::LimiteMensajesPorClave`, which the C ABI reports as `-32` (`CN_ERR_MESSAGE_LIMIT` in
+  `bindings/c/cryptonugget.h`). There is no silent rekey: the exit is a new channel from a fresh
+  seed. `SECURITY.md` documents the correct behaviour and `docs/ATTACK-CASES.md` A1 records the
+  precedent.
+- **`CN_ERR_IO` moved from `-17` to `-31` in the TypeScript and Java bindings.** `-17` is
+  `CN_ERR_PQ_NO_SENDING_CHAIN`, the first code of the `pq` range (`-17..-30`), so a TypeScript or
+  Java caller that received "no sending chain yet" read it as an I/O failure and took the wrong
+  recovery path. Rust (`src/error.rs`) and `bindings/c/cryptonugget.h` have always used `-31`; both
+  bindings now agree with them. Any Java or TypeScript caller that hard-coded `-17` for I/O was
+  already wrong and must update.
 
 ## [0.3.1] - 2026-12-08
 

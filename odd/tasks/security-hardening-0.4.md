@@ -48,13 +48,13 @@ any format change requires a version bump and a migration entry.
 | T8 | `accept_initial`: no attempt budget / OPK rate limit | pending | — | — |
 | T9 | FFI: panic collapses into `-16`, `cn_mesh_new` returns bare NULL | pending | — | — |
 | T10 | bindings: `Io = -17` drift, Java/TS have no native glue | drift fixed and `.class` removed; `-32` added; native glue still absent | `40dae3b`, `a62eac9` |
+| T11 | close the verifier findings on S1, S2/S4, S4 and S6 | inline (the delegated worker failed with no edits) | pending-commit |
 
 ### Slice boundary
 
-Six commits, 1620 authored changed lines since `origin/main` (lock files excluded), so the ~400
-line slice is far exceeded and the delivery shape for publishing must be chosen deliberately. The
-commit boundary is already the natural split, and only one commit changes a public API contract in
-a way that forces a caller edit:
+Six commits before T11, plus T11's commit: the ~400 line slice is far exceeded and the delivery
+shape for publishing must be chosen deliberately. The commit boundary is already the natural split,
+and only some commits change a public API contract in a way that forces a caller edit:
 
 | Commit | Scope | Contract impact |
 | --- | --- | --- |
@@ -127,7 +127,39 @@ false-positive with the reason recorded, and `CARGO_INCREMENTAL=0 cargo check --
 --all-features --locked` exits 0. The Rust language server never answered in this workspace, so the
 session-cache record cannot be retired by re-analysis. The cache is not evidence; the cargo runs are.
 
-**L10** (scope honestly not closed) — T6's own report flags that `ChronoMeshNode` has its own
-packet path and no per-key message counter, so the birthday-bound finding is closed for
-`ReplayWindowChannel` only. That is recorded as part of T7/T8's following work rather than as a
-side effect of T6.
+**L10** (scope, corrected by the verifier) — `ChronoMeshNode` has its own packet path and no
+per-key message counter, but the reason recorded here first was wrong: `chrono` derives its nonce
+deterministically from `(node_id, epoch, sequence, timestamp_ms)` under a static `packet_prk` and
+requires the wire nonce to equal the derived one (`src/modes/chrono.rs:171-200`, `:325`), so it
+never draws a random nonce and the 96-bit birthday bound does **not** apply to it. The real
+residual is `(node_id, epoch, sequence)` tuple reuse after a restore: `restore_checkpoint` raises
+the epoch, but an old checkpoint or a restart that restores nothing re-emits a tuple already used,
+which the code discloses honestly at `src/modes/chrono.rs:471-475`. That stays open under T7/T8.
+
+**L11** (independent verification round, T11) — `gentle-ai-verify` rejected four specs and found one
+high-severity defect in work this branch had already self-verified:
+
+- **S4 fail, and the important one:** `tests/pr14_constant_time_acceptance.rs` was a tautology. The
+  verifier ran it against `origin/main` where the code still used `!=`/`==` and it passed 4/4, then
+  reverted the sites by hand and it passed again. Outcome assertions cannot distinguish a
+  short-circuit from a constant-time compare, so the file pinned nothing. Closed by
+  `tests/pr15_source_invariants.rs`, which pins the invariant in the source text, plus a rewritten
+  `pr14` header that no longer claims more than behaviour pinning.
+- **S1 fail:** `export_for_transfer` was still reachable in the default build; `#[deprecated]` is a
+  lint. Closed by the opt-in `insecure-string-export` feature, so a default build exposes no API
+  that hands the root out as a non-wipeable type.
+- **S6 fail:** `CN_ERR_IO` (-17 -> -31) and `-32` were in neither `CHANGELOG.md` nor
+  `MIGRATION-0.3.md`. Closed by §9.4 in the migration guide, two CHANGELOG entries, and
+  `tests/pr15_breaking_changes_are_documented.rs`.
+- **High:** `new_with_message_limit` accepted `u64::MAX`, silently disabling the ceiling the same
+  commit added. Closed by clamping to `MAX_MESSAGES_PER_KEY`; `tests/pr15_message_limit_is_clamped.rs`
+  is a genuine RED against the previous commit.
+- Also closed from the same round: `TransferToken`'s missing `compile_fail` pin, the false
+  "refuses to wrap" sentence in `docs/ATTACK-CASES.md`, the variable-time seed check in
+  `src/seed.rs`, the over-tight licence allowlist, the stale test counts in `ci.yml`, and the
+  unreachable `MAX_MESSAGES_PER_KEY` (now re-exported).
+
+The verifier also confirmed what was right: `tests/vectors/` byte-identical to `origin/main` (no
+wire break), every `path:line` citation it sampled resolves, `cargo deny` really runs all four
+sections, the fuzz job really fails on an injected panic (exit 1, 16602 findings), and the receive
+counter advances only after authentication.

@@ -125,9 +125,9 @@ jobs:
   # would report one failure where there were three.
   #
   # Expected counts on this commit (measured, not assumed):
-  #   cargo test                            -> 210 passed
-  #   cargo test --features test-vectors    -> 211 passed
-  #   cargo test --no-default-features      ->  80 passed
+  #   cargo test                            -> 238 passed
+  #   cargo test --features test-vectors    -> 239 passed
+  #   cargo test --no-default-features      -> 107 passed
   # No job asserts those numbers. A count assertion is a test that rots every time someone adds
   # a test; the suite's own assertions are what must hold, and `cargo test` already fails if any
   # of them does.

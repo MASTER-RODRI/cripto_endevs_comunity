@@ -118,10 +118,11 @@ impl ReplayWindowChannel {
         if window == 0 || window > MAX_WINDOW {
             return Err(Error::ModoInvalido);
         }
-        // Un techo de cero sería un canal que rechaza todo desde el primer paquete: configurable
-        // sólo por la costura de test, así que se rechaza en vez de dejar un canal muerto en
-        // silencio.
-        if max_messages == 0 {
+        // Un techo de cero sería un canal que rechaza todo desde el primer paquete, y uno mayor que
+        // [`MAX_MESSAGES_PER_KEY`] desactivaría en silencio el control que este modo existe para
+        // aplicar: la costura sólo puede acortar un canal, nunca estirarlo. Ambos se rechazan en vez
+        // de dejar un canal peor que el documentado.
+        if max_messages == 0 || max_messages > MAX_MESSAGES_PER_KEY {
             return Err(Error::ModoInvalido);
         }
 

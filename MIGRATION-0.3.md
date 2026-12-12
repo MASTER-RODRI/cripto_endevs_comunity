@@ -398,7 +398,22 @@ the crate cannot clean up after it.
   built from `security/hardening-0.4` interoperate byte for byte.
 - No snapshot or sealed-state format change. Existing v1/v2/v3 snapshots and sealed ratchet blobs
   keep their restore semantics (§1.2, §6).
-- No error-code change **from these two API changes**: the FFI error codes listed in §1.6 are
-  unaffected by the transfer token and the invite-URL gate. (Other work on the same branch does add
-  one code — `Error::LimiteMensajesPorClave`, `-32`, raised by `ReplayWindowChannel` once a static
-  key reaches its message cap. It is not part of this section and is recorded where that change is.)
+
+### 9.4 FFI error codes that moved on this branch
+
+Two error-code changes land with this work. Both are additive to the C ABI in the sense that no
+*existing* Rust code changes behaviour, and both break a caller that hard-coded the old value.
+
+- **`CN_ERR_IO` is `-31`, not `-17`, in the TypeScript and Java bindings.** `-17` is
+  `CN_ERR_PQ_NO_SENDING_CHAIN`, the first code of the `pq` range (`-17..-30`). A TypeScript or Java
+  caller that received "no sending chain yet" read it as an I/O failure and took the wrong recovery
+  path. Rust (`src/error.rs`) and `bindings/c/cryptonugget.h` have always used `-31`; the two
+  bindings now agree with them. Update any Java or TypeScript code that compared against `-17` for
+  I/O — it was matching a `pq` code.
+- **`-32` is new: `Error::LimiteMensajesPorClave`, `CN_ERR_MESSAGE_LIMIT`.** Raised by
+  `ReplayWindowChannel` when a static key reaches `MAX_MESSAGES_PER_KEY` (2^30) messages, on send or
+  on receive. It is a hard stop by design: the mode draws a random 96-bit nonce per packet, so the
+  birthday bound would otherwise put an AES-GCM nonce collision in reach at roughly 2^32 packets,
+  and a collision is a total break. The channel must be rebuilt from a fresh seed; there is no
+  silent rekey. `SECURITY.md` describes the ceiling and `docs/ATTACK-CASES.md` A1 records the
+  precedent.

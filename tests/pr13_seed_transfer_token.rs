@@ -8,10 +8,11 @@
 //!
 //! Zeroization itself is not observable from safe Rust — there is no way to assert "those bytes are
 //! now gone". The tests below therefore pin the properties that *are* observable and that a broken
-//! implementation would break: no `Clone`, a redacted `Debug`, value equality, a real destructor,
-//! and the round trip through the new type. The absence of the URL helpers by default is a
-//! compile-time property and is verified by `cargo check --all-targets` (no feature) instead of at
-//! runtime.
+//! implementation would break: a redacted `Debug`, value equality, a real destructor, and the round
+//! trip through the new type. Two properties are pinned elsewhere on purpose: the absence of `Clone`
+//! by a `compile_fail` doctest on the type (`needs_drop` proves a destructor exists, not that the
+//! type is uncloneable), and the default-build absence of the non-zeroizable `String` export by a
+//! feature gate checked with `cargo check --all-targets` rather than at runtime.
 
 use cripto_endevs_comunity::{MasterSeed, TransferToken};
 
@@ -73,8 +74,10 @@ fn into_zeroizing_string_keeps_the_bytes_transferable() {
     assert_eq!(owned.as_str(), expected.as_str());
 }
 
-// The deprecated `String` export must keep working for callers that have not migrated yet, so the
-// fix is additive rather than a silent behavioural break (spec S4: previous behaviour still holds).
+// The `String` export is behind the opt-in `insecure-string-export` feature, because a `String`
+// cannot be zeroized. When a caller turns that feature on the door must still work: the migration
+// path is documented, not a trap (spec S4: previous behaviour still holds where it is reachable).
+#[cfg(feature = "insecure-string-export")]
 #[test]
 #[allow(deprecated)]
 fn deprecated_string_export_still_round_trips() {

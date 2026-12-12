@@ -42,7 +42,7 @@ pub use crate::error::Error;
 pub use crate::modes::chrono::ChronoMeshNode;
 pub use crate::modes::envelope::StatelessEnvelope;
 pub use crate::modes::ordered::{CryptoNugget, Role};
-pub use crate::modes::replay::ReplayWindowChannel;
+pub use crate::modes::replay::{MAX_MESSAGES_PER_KEY, ReplayWindowChannel};
 pub use crate::modes::{Builder, Mode};
 pub use crate::packet::{
     FLAG_AAD_PRESENT, FLAG_INTEGRITY_HASH_BOUND, Packet, V1_HEADER_LEN, V2_HEADER_LEN,
