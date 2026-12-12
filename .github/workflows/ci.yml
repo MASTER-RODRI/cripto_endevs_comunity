@@ -401,7 +401,14 @@ jobs:
         run: cargo run --locked --bin deterministic -- --seconds 5
 
   # ---------------------------------------------------------------------------------------------
-  # The Node/TypeScript binding, against the real cdylib (task T16).
+  # The Node/TypeScript binding, against the real cdylib (task T16, extended by T3 of
+  # `odd/tasks/pq-bindings-parity.md`).
+  #
+  # `node --test` now runs three suites: `cryptonugget.test.ts` (the symmetric surface),
+  # `pq.conformance.test.ts` (vector groups g1/g2/g5 of `tests/vectors/ratchet_v4.json`, byte for
+  # byte) and `pq.roundtrip.test.ts` (the initiator side, both ratchet directions, sealed state).
+  # The conformance suite is why `bindings/README.md` can call the pq wrapper verified rather than
+  # covered: it compares against the same file the `vectors` job refuses to let drift.
   #
   # `bindings/typescript` used to declare native exports in an `interface` that nothing loaded, so
   # nothing here could have failed: a binding that is never executed is a comment. This job builds
@@ -474,3 +481,43 @@ jobs:
         env:
           CRYPTONUGGET_LIBRARY: ${{ github.workspace }}/target/release/libcripto_endevs_comunity.so
         run: java --enable-native-access=ALL-UNNAMED -cp . com.endevs.cryptonugget.CryptoNuggetTest
+
+  # ---------------------------------------------------------------------------------------------
+  # The C# binding, against the real cdylib (task T4 of `odd/tasks/pq-bindings-parity.md`).
+  #
+  # `bindings/csharp` carried a `P/Invoke` wrapper that targeted the correct ABI and that nothing in
+  # this repository ever loaded. `bindings/README.md` said so in as many words - "Treat it exactly as
+  # Java and TypeScript were before their jobs existed - a promise, not a verification" - and the
+  # coverage matrix marked it `not verified in CI`. This job is what makes that untrue.
+  #
+  # The project targets `net8.0` and is an `Exe`, not a test framework: the verdict is the program's
+  # exit code, the same convention `bindings/java` uses. Inside the harness,
+  # `NativeLibrary.SetDllImportResolver` maps the `cripto_endevs_comunity` import onto exactly the
+  # file `CRYPTONUGGET_LIBRARY` names, so the runtime's default probe order is never consulted and
+  # nothing is guessed.
+  # ---------------------------------------------------------------------------------------------
+  bindings-csharp:
+    name: C# binding (P/Invoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bindings-csharp
+      # Pinned to a commit SHA like every other action here, with the tag in a trailing comment.
+      # Resolved from the repository's own refs: `git ls-remote --tags actions/setup-dotnet`.
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: "8.0.x"
+      - name: build the cdylib the binding loads
+        run: cargo build --release --lib --locked
+      - name: run the binding against the library just built
+        working-directory: bindings/csharp
+        env:
+          CRYPTONUGGET_LIBRARY: ${{ github.workspace }}/target/release/libcripto_endevs_comunity.so
+        run: dotnet run --project CryptoNuggetTest.csproj --configuration Release

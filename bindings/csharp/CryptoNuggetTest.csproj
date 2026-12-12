@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Executes `CryptoNuggetInterop.cs` against the real `cdylib`, so the C# binding stops being a
+    promise and becomes a verification. Before this file existed, `bindings/csharp` contained a
+    wrapper that targeted the correct ABI and that nothing in this repository ever loaded — which
+    is exactly the state Java and TypeScript were in before their CI jobs.
+
+    Deliberately an `Exe` rather than an xUnit project: the other bindings in this repository are
+    verified by a plain program whose exit code is the verdict (see `bindings/java`), and a test
+    framework here would add a dependency tree to a crate whose supply chain is part of its
+    product. `EnableDefaultCompileItems` is off so the file set is explicit: this project compiles
+    the wrapper plus its test, and nothing else it happens to find in the directory.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>CryptoNuggetTest</AssemblyName>
+    <RootNamespace>CryptoNugget</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="CryptoNuggetInterop.cs" />
+    <Compile Include="CryptoNuggetTest.cs" />
+  </ItemGroup>
+
+</Project>

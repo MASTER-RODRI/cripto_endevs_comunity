@@ -3,3 +3,8 @@
 # Java build output: compiled classes are build artifacts, not sources. Committing them puts an
 # unreadable binary in every review and hands a reviewer a file they cannot diff.
 *.class
+
+# .NET build output from `dotnet run` in bindings/csharp. Same reasoning as *.class: these are
+# build artifacts, not sources, and a committed binary is a file a reviewer cannot diff.
+bindings/csharp/bin/
+bindings/csharp/obj/
