@@ -328,7 +328,7 @@ Two public-API changes land on `security/hardening-0.4`. They are breaking at th
 neither changes the wire format: no packet layout, no snapshot format, no `pq` wire v4 byte moves.
 Both exist for one reason: the previous API could hand the root seed to a place that cannot wipe it.
 
-### 9.1 `MasterSeed::export_for_transfer()` is deprecated
+### 9.1 `MasterSeed::export_for_transfer()` is no longer in a default build
 
 `export_for_transfer()` returned a plain `String`. A `String` cannot be zeroized: once the base64
 root key is in that allocation it stays in the allocator's memory until the block is reused, and
@@ -356,9 +356,12 @@ let token = seed.export_transfer_token();
 let peer = MasterSeed::from_transfer_token(token.as_str())?;
 ```
 
-`export_for_transfer()` still compiles — it is marked `#[deprecated]` with a note that says the
-`String` cannot be zeroized — so an upgrade is a warning, not a hard error. Treat the warning as an
-action item.
+`export_for_transfer()` **does not compile in a default build** unless an earlier release is in
+use: it sits behind the opt-in `insecure-string-export` feature, which is off by default, so an
+upgrade is a hard error (`E0599: no method named export_for_transfer`) and not a warning. A
+deprecation lint was never a gate — one `#[allow(deprecated)]` silences it. The feature exists so a
+caller mid-migration has a door; turn it on deliberately, and expect it to be removed in 0.5. If
+you can, skip it: the `export_transfer_token()` call in the block above is a one-line change.
 
 **One rule survives the change and matters more than the type:** a token is the root key in text
 form. `TransferToken` protects its own memory and nothing about where you send it. Do not copy

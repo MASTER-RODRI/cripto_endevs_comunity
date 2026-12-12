@@ -6,8 +6,10 @@
 //! seam could only shorten a channel while the code said otherwise. The verifier found it; these
 //! tests keep it found.
 //!
-//! These are genuine RED against that version: `u64::MAX` was accepted and returned `Ok`, so the
-//! first test fails on the parent commit and passes after the clamp.
+//! These are genuine RED against that version, but the RED is a **compile failure**, not a runtime
+//! assertion: `MAX_MESSAGES_PER_KEY` was not exported from the crate root at that commit, so this
+//! file failed with `E0432: unresolved import` before it could run a single test. Stated precisely
+//! because "RED" is easy to claim, and this is exactly what was observed.
 
 use cripto_endevs_comunity::{Error, MAX_MESSAGES_PER_KEY, MasterSeed, ReplayWindowChannel, Role};
 

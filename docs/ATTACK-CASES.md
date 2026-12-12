@@ -133,15 +133,19 @@ uniqueness did not.
   `u64` (`src/packet.rs:41`) serialized big-endian into the header (`src/packet.rs:53`), and the
   chrono sequence is an `AtomicU64` (`src/modes/chrono.rs:148`, advanced at
   `src/modes/chrono.rs:223`). The chrono counter **does wrap**: `fetch_add` returns the previous
-  value and a `u64::MAX` increment rolls it to `0`. What protects the wire is that the guard reads
-  that returned value and returns `Error::Cifrado` at `seq == u64::MAX`
-  (`src/modes/chrono.rs:224-226`), so the wrapped `0` is never used to seal a packet and no
-  `(node_id, epoch, seq)` tuple is re-emitted. The channel is dead at that point by design; the
-  real defence is the 64-bit width, which makes the wrap unreachable in practice at roughly 2^64
-  sends. The ordered channel returns `Error::Cifrado` on sequence overflow instead of wrapping
-  (`README.md`, "Reliability properties").
-- **Status: implemented.** The counter is 64-bit end to end, the terminal value is a hard error, and
-  the wrapped value is never sealed into a packet.
+  value and a `u64::MAX` increment rolls it to `0`. The guard reads that returned value and returns
+  `Error::Cifrado` at `seq == u64::MAX` (`src/modes/chrono.rs:223-226`), when the counter is already
+  `0`: it stops that packet, it does not stop the counter. A later `seal_realtime` therefore seals
+  `sequence == 0` in the same epoch, so the `(node_id, epoch, seq)` tuple *is* re-emitted. What keeps
+  that harmless is that the per-message key and nonce both bind `timestamp_ms`
+  (`src/modes/chrono.rs:171-196`), so the re-emitted tuple derives a different key and nonce, and the
+  receiver's per-`(node_id, epoch)` replay window rejects the old sequence outright. The real defence
+  is the 64-bit width, which makes the wrap unreachable in practice at roughly 2^64 sends. The
+  ordered channel returns `Error::Cifrado` on sequence overflow instead of wrapping (`README.md`,
+  "Reliability properties").
+- **Status: accepted with the limit stated above.** The counter is 64-bit end to end and the terminal
+  value is a hard error. It does not refuse to wrap; it refuses to seal, which is the property that
+  matters.
 
 ## A4 — Rust ecosystem supply-chain compromises (four dated waves)
 
@@ -243,13 +247,15 @@ Three cases, one mechanism: a secret in a URL is a secret handed to every layer 
   a URL is logged or echoed.
 
 **Mapping:** `MasterSeed::export_for_transfer` returned a plain `String` that cannot be zeroized
-(`src/seed.rs:120`), and `generar_enlace_invitacion` embedded that root in a `nugget://` URL's query
+(`src/seed.rs:143`), and `generar_enlace_invitacion` embedded that root in a `nugget://` URL's query
 string (`src/modes/ordered.rs:388-393`). Both were changed by commit `c8eec2b`:
 
 - The export path is now `MasterSeed::export_transfer_token`, returning a `TransferToken` that wipes
-  on drop, redacts in `Debug`, refuses `Clone` and compares in constant time (`src/seed.rs:24`,
-  `src/seed.rs:106`). `export_for_transfer` remains as a deprecated alias
-  (`src/seed.rs:116-120`).
+  on drop, redacts in `Debug`, refuses `Clone` and compares in constant time (`src/seed.rs:34`,
+  `src/seed.rs:126`). `export_for_transfer` is **not** a plain deprecated alias: it sits behind the
+  opt-in `insecure-string-export` feature (`src/seed.rs:139`), so a default build has no API that
+  hands the root out in a type nobody can wipe, and the old call fails to compile rather than
+  warning.
 - The URL helpers are now behind the opt-in `insecure-invite-url` feature
   (`src/modes/ordered.rs:383`, `src/modes/ordered.rs:397`), and are deprecated on top of the gate
   (`src/modes/ordered.rs:384-387`). With default features neither function exists, which is what

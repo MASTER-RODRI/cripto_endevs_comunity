@@ -1,14 +1,20 @@
-//! T2 (specs S2, S4) — acceptance decisions on cryptographic material are constant-time.
+//! T2 (specs S2, S4) — what these tests pin, and what they do not.
 //!
-//! Constant-timeness is not observable from safe Rust: there is no clock, no cache counter and no
-//! branch trace a test can assert on inside a unit test. What *is* observable is the property a
-//! short-circuit comparison breaks — that acceptance must not depend on **which byte** differs. A
-//! `!=` on byte slices exits at the first mismatch, so a byte-at-a-time attacker learns a prefix;
-//! `subtle::ConstantTimeEq` visits every byte, so the outcome is the same whichever byte changed.
+//! Be precise about the claim, because the first version of this file was wrong about it and an
+//! independent verifier proved it wrong: **these tests pass identically with `!=` and with
+//! `ct_eq`.** They were run against the pre-change commit, where the code still compared with `!=`,
+//! and they passed 4/4. That is not a defect in the assertions — it is what they can assert.
 //!
-//! The tests below therefore drive every single-byte mutation of the compared value and require the
-//! same rejection each time, plus the unmutated control that proves the harness is not just
-//! rejecting everything.
+//! Constant-timeness is not observable from safe Rust: no clock, no cache counter and no branch
+//! trace is available to a unit test. Every single-byte mutation below is rejected either way, so
+//! this file pins **behaviour**: that acceptance does not depend on *which* byte differs, that the
+//! unmutated control still opens (so the harness is not just rejecting everything), and that an
+//! all-zero ratchet public key is refused. Those are worth having and they would catch a wrong
+//! rejection path.
+//!
+//! The invariant that actually distinguishes the two implementations is pinned where it lives, in
+//! the source, by `tests/pr15_source_invariants.rs` — which does fail when a site is reverted to
+//! `!=`. Do not read this file as evidence that the comparison is constant-time.
 
 use cripto_endevs_comunity::{ChronoMeshNode, Error, MasterSeed};
 

@@ -36,7 +36,12 @@ namespace CryptoNugget.Interop
         AadDemasiadoLargo = -14,
         IntegridadContextoCorrupta = -15,
         FfiParametroInvalido = -16,
-        Io = -17
+        // -17..-30 belong to the pq module (CN_PQ_ERR_*). This read -17, which the C header assigns
+        // to CN_ERR_PQ_NO_SENDING_CHAIN: a C# caller saw "no sending chain yet" and reported it as
+        // an I/O failure. I/O is -31 in Rust, in the C header, and now here too.
+        Io = -31,
+        // Per-key message ceiling reached: rebuild the channel from a fresh seed.
+        LimiteMensajesPorClave = -32
     }
 
     public sealed class CryptoNuggetException : Exception

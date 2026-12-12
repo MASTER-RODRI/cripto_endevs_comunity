@@ -85,14 +85,16 @@ let peer_seed = MasterSeed::from_transfer_token(&received).unwrap();
 ```
 
 If a caller needs ownership rather than a borrow, `into_zeroizing_string` consumes the token and
-returns the `Zeroizing<String>` (`src/seed.rs:35-39`). Do not copy `as_str()` into a plain `String`,
-a `Vec<u8>` or a format string: none of those wipe themselves (`src/seed.rs:29-32`).
+returns the `Zeroizing<String>` (`src/seed.rs:47-49`). Do not copy `as_str()` into a plain `String`,
+a `Vec<u8>` or a format string: none of those wipe themselves (`src/seed.rs:28-34`).
 
 ### What not to do
 
-- **`export_for_transfer()` is deprecated** (`src/seed.rs:115-120`). It returns a `String` that
-  cannot be zeroized: once the root is in that allocation it stays in the allocator's memory until
-  the block is reused. The deprecation note says exactly this.
+- **`export_for_transfer()` does not exist in a default build** (`src/seed.rs:130-145`). It returns a
+  `String` that cannot be zeroized: once the root is in that allocation it stays in the allocator's
+  memory until the block is reused. It sits behind the opt-in `insecure-string-export` feature
+  (`src/seed.rs:139`), precisely so that no default build exposes an API that hands the root out in
+  a type nobody can wipe.
 - **Do not use the `nugget://` helpers.** `CryptoNugget::generar_enlace_invitacion` puts the root in
   a URL query string, and `extraer_semilla_de_enlace` parses it back (`src/modes/ordered.rs:388`,
   `src/modes/ordered.rs:395`). Both are behind the opt-in `insecure-invite-url` feature
