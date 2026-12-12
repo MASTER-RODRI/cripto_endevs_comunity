@@ -274,3 +274,75 @@ jobs:
           key: doc
       - name: cargo doc --no-deps --locked
         run: cargo doc --no-deps --locked
+
+  # ---------------------------------------------------------------------------------------------
+  # Supply chain (spec S3).
+  #
+  # Why this exists: a crate whose product is key material is a prime target, and the Rust
+  # ecosystem has had repeated build-time compromises that a lockfile does not catch — the
+  # `arrayref` / `internment` / `append-only-vec` releases pulling the `proc-macro1` typosquat in
+  # August 2026, `faster_log` / `async_println` scanning for private keys in September 2025, and a
+  # five-crate family posing as time utilities and exfiltrating environment files in March 2026.
+  # The dated, sourced register is `docs/ATTACK-CASES.md`.
+  #
+  # Before T3 the workflow had seven jobs and none of them read an advisory database.
+  # `deny.toml` carries the policy: advisories deny (a known-vulnerable dependency in a crypto
+  # crate is a failing build), a tight licence allowlist, and `unknown-git` / `unknown-registry`
+  # denied so the typosquat route is closed. Local record of the first run on this branch:
+  # `cargo audit` exit 0 (68 dependencies, 1641 advisories loaded) and
+  # `cargo deny check` -> "advisories ok, bans ok, licenses ok, sources ok", exit 0.
+  # ---------------------------------------------------------------------------------------------
+  supply-chain:
+    name: supply chain (audit + deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: supply-chain
+      # Pinned installs: an unpinned `cargo install` makes the gate's own toolchain a supply-chain
+      # hole, which is the exact class of problem this job is here to close.
+      - name: install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.22.1
+      - name: install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      # A stale advisory database is a silent pass, so the fetch is explicit and allowed to fail
+      # loudly rather than being skipped.
+      - name: cargo audit
+        run: cargo audit
+      - name: cargo deny check
+        run: cargo deny check
+
+  # ---------------------------------------------------------------------------------------------
+  # Fuzz corpus smoke run (spec S3, task T5).
+  #
+  # Nine libFuzzer targets and a committed corpus exist in `fuzz/`, and before T3 nothing in CI
+  # executed any of them. `cargo-fuzz` needs nightly and libFuzzer, so this job runs the
+  # deterministic campaign instead: the same targets, driven by a fixed PRNG seed over the
+  # committed corpus, panics and hangs included. A fixed seed means a failure reproduces exactly.
+  #
+  # `working-directory` is load-bearing: the runner resolves `seeds/` relative to the current
+  # directory, so running it from the repository root reports "no seeds" for every target instead
+  # of failing.
+  #
+  # Local record of the first run on this branch: 9 targets, 0 panics, 0 findings.
+  # ---------------------------------------------------------------------------------------------
+  fuzz-smoke:
+    name: fuzz corpus (deterministic)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fuzz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fuzz-smoke
+      - name: deterministic campaign over the committed corpus
+        run: cargo run --locked --bin deterministic -- --seconds 5

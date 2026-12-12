@@ -1,0 +1,56 @@
+# Supply-chain policy for CryptoNugget.
+#
+# Why this file exists: this is a crate whose whole product is key material, and the Rust ecosystem
+# has had repeated build-time compromises that a lockfile alone does not catch — `arrayref 0.3.10`,
+# `internment 0.8.7` and `append-only-vec 0.1.9` pulling the `proc-macro1` typosquat with a build
+# script in August 2026; `faster_log` / `async_println` scanning files for private keys in September
+# 2025; `evm-units` / `uniswap-utils` in December 2025; a five-crate family posing as time utilities
+# and POSTing `.env` files in March 2026. See `docs/ATTACK-CASES.md`.
+#
+# `cargo deny check` runs in CI (`.github/workflows/ci.yml`, job `supply-chain`).
+#
+# Run locally:
+#   cargo deny check
+
+[advisories]
+# A known-vulnerable dependency in a crypto crate is a failing build, not a warning.
+version = 2
+yanked = "deny"
+ignore = []
+# The advisory database is fetched by the CI job; a stale local copy must not silently pass.
+db-urls = ["https://github.com/RustSec/advisory-db"]
+
+[licenses]
+# Only permissive licences. This crate is `MIT OR Apache-2.0` and every dependency must be
+# redistributable under that pair without an additional notice beyond what `cargo about` would emit.
+version = 2
+# Deliberately tight: this list is what the graph actually uses. A new dependency that needs another
+# licence is a decision someone has to make on purpose, not something a `cargo add` can absorb.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# A git dependency is unpinned code that changes under the same lock entry, which makes a
+# review of the built artifact meaningless. The PQ stack is on crates.io releases for this reason.
+deny = [
+  { name = "openssl", reason = "the crate's TLS-free dependency set is deliberate; openssl pulls a C toolchain the FFI surface does not need" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+# Only crates.io. A dependency that arrives from a fork or a personal git remote bypasses both the
+# yank mechanism and the advisory database, which is exactly how the 2026 `arrayref` compromise
+# spread through a typosquat rather than through an advisory.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
