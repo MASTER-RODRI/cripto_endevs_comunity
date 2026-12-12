@@ -23,7 +23,10 @@ export enum CryptoNuggetErrorCode {
   AadDemasiadoLargo = -14,
   IntegridadContextoCorrupta = -15,
   FfiParametroInvalido = -16,
-  Io = -17,
+  // -17..-30 belong to the pq module's code space (CN_PQ_ERR_*). This used to read -17, which is
+  // CN_ERR_PQ_NO_SENDING_CHAIN in the C header: a TypeScript caller saw "no sending chain yet"
+  // and reported it as an I/O failure. I/O is -31 in Rust, in the C header, and here.
+  Io = -31,
 }
 
 export interface PacketV3Header {

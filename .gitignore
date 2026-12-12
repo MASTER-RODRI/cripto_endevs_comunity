@@ -1,1 +1,5 @@
 /target
+
+# Java build output: compiled classes are build artifacts, not sources. Committing them puts an
+# unreadable binary in every review and hands a reviewer a file they cannot diff.
+*.class

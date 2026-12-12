@@ -21,7 +21,13 @@ public final class CryptoNuggetBridge {
     public static final int CN_ERR_TIME_EXPIRED = -13;
     public static final int CN_ERR_INTEGRITY_CORRUPTED = -15;
     public static final int CN_ERR_FFI_INVALID_PARAM = -16;
-    public static final int CN_ERR_IO = -17;
+    /**
+     * Fallo de I/O. Antes esto era {@code -17}, que el header de C asigna a
+     * {@code CN_ERR_PQ_NO_SENDING_CHAIN}: un llamador Java veía "todavía no hay cadena de envío"
+     * y lo reportaba como fallo de I/O. El rango {@code -17..-30} pertenece al módulo {@code pq};
+     * el primer código legacy libre es {@code -31}, que es el que usan Rust y el header de C.
+     */
+    public static final int CN_ERR_IO = -31;
 
     /**
      * Metadatos extraídos de la cabecera Wire v3 sin necesidad de descifrar el paquete.
