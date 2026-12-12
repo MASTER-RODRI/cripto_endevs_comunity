@@ -41,22 +41,33 @@ any format change requires a version bump and a migration entry.
 | T1 | S1, S4, S6 | inline | done | `c8eec2b` |
 | T2 | S2, S4 | inline | done | `d5c2b62` |
 | T3 | S3 | inline | done | `e89c1fe` |
-| T4 | S5 | delegated (gentle-ai-worker) | in progress | — |
+| T4 | S5 | delegated (gentle-ai-worker) | done | `01596f0` |
 | T5 | S3 (fuzz corpus) | inline | done | `e89c1fe` |
-| T6 | replay: hard message cap per key | pending | — | — |
-| T7 | envelope: no replay defence at all | pending (blocked on T6 owning `src/error.rs`) | — | — |
+| T6 | replay: hard message cap per key | delegated (gentle-ai-worker) | done | `a62eac9` |
+| T7 | envelope: no replay defence at all | pending | — | — |
 | T8 | `accept_initial`: no attempt budget / OPK rate limit | pending | — | — |
-| T9 | FFI: panic collapses into `-16`, `cn_mesh_new` returns bare NULL | pending (blocked on T6 owning `src/error.rs`) | — | — |
-| T10 | bindings: `Io = -17` drift, Java/TS have no native glue | **partially done**: drift fixed and `.class` artifacts removed | `40dae3b` |
+| T9 | FFI: panic collapses into `-16`, `cn_mesh_new` returns bare NULL | pending | — | — |
+| T10 | bindings: `Io = -17` drift, Java/TS have no native glue | drift fixed and `.class` removed; `-32` added; native glue still absent | `40dae3b`, `a62eac9` |
 
 ### Slice boundary
 
-Three commits, 555 authored changed lines since `origin/main` (lock files excluded), so the ~400
-line slice is exceeded and the delivery shape for publishing must be chosen deliberately. The
-natural split is already the commit boundary: `c8eec2b` is the only commit that changes a public
-API contract, `d5c2b62` is self-contained crypto, and `e89c1fe` is CI and policy configuration
-that touches no Rust. T4 adds documentation only. Publishing is the user's decision and is not
-part of this branch.
+Six commits, 1620 authored changed lines since `origin/main` (lock files excluded), so the ~400
+line slice is far exceeded and the delivery shape for publishing must be chosen deliberately. The
+commit boundary is already the natural split, and only one commit changes a public API contract in
+a way that forces a caller edit:
+
+| Commit | Scope | Contract impact |
+| --- | --- | --- |
+| `c8eec2b` | seed transfer token, gated invite URL | **breaking**: new `TransferToken`, `export_for_transfer` deprecated, URL helpers need a feature |
+| `d5c2b62` | constant-time comparisons | none |
+| `e89c1fe` | CI supply chain and fuzz job, `deny.toml` | none (CI only) |
+| `40dae3b` | binding error-code drift, `.class` removal | **breaking** for a TS/Java caller that hard-coded `-17` as I/O |
+| `a62eac9` | replay message ceiling | additive: new error, new C code, channels now fail closed at 2^30 |
+| `01596f0` | documentation | none |
+
+Publishing is the user's decision and is not part of this branch. A reviewer-friendly shape would be
+one PR for `c8eec2b` + `d5c2b62` (the two security fixes), one for `e89c1fe` (CI), and one for
+`a62eac9` + `40dae3b` + `01596f0` (the contract and docs delta).
 
 ## Log
 
@@ -90,3 +101,33 @@ three `cargo check` runs above are the authoritative evidence.
 
 **L6** (integrity correction) — the first version of the Tasks table in this document carried
 invented commit hashes. They were removed; the `Commit` column is filled from `git log` only.
+
+**L7** (evidence, branch verification) — final state on `security/hardening-0.4`:
+`cargo fmt --all -- --check` clean; `cargo clippy --all-targets --all-features --locked -- -D
+warnings` and `--no-default-features` both clean; `cargo doc --no-deps --locked` clean under the
+same `RUSTDOCFLAGS` CI uses; `cargo test --all-features --locked` **227 passed, 0 failed**;
+`cargo audit` 68 dependencies, no vulnerability; `cargo deny check` -> "advisories ok, bans ok,
+licenses ok, sources ok". Plus `cargo check --all-targets` in all three feature configurations,
+which is what proves the `nugget://` helpers do not compile unless `insecure-invite-url` is asked
+for.
+
+**L8** (independent verification of delegated work) — T6's claim that the receive counter advances
+only on an authenticated accept was checked at `src/modes/replay.rs:231-232`: the increment sits
+after the `?` on `cipher.decrypt`, so it is accurate, and a forged packet consumes no budget. T4's
+claim of 0 bad `path:line` citations was spot-checked against the README quickstart, `SECURITY.md`
+and the `MIGRATION` §9 headings. Neither worker claimed an observed RED: T6's tests cannot compile
+against the base commit (new error variant, new seam) so its RED is a compile failure rather than
+a failing run, and T4 is documentation with no executable behaviour. Both are recorded as such
+instead of being dressed up as test-first.
+
+**L9** (tool noise, persistent) — pi-lens kept re-reporting three `E0432`/`E0599` blockers
+(`src/seed.rs:50,51` for `use subtle`, `src/pq/handshake.rs:823` for `ct_eq` on an array). All three
+are from intermediate states captured before the import landed; all three were marked
+false-positive with the reason recorded, and `CARGO_INCREMENTAL=0 cargo check --all-targets
+--all-features --locked` exits 0. The Rust language server never answered in this workspace, so the
+session-cache record cannot be retired by re-analysis. The cache is not evidence; the cargo runs are.
+
+**L10** (scope honestly not closed) — T6's own report flags that `ChronoMeshNode` has its own
+packet path and no per-key message counter, so the birthday-bound finding is closed for
+`ReplayWindowChannel` only. That is recorded as part of T7/T8's following work rather than as a
+side effect of T6.
