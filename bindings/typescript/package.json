@@ -1,0 +1,9 @@
+{
+  "name": "cryptonugget",
+  "version": "0.3.1",
+  "description": "Native Node.js binding for cripto_endevs_comunity (CryptoNugget)",
+  "type": "module",
+  "main": "cryptonugget.ts",
+  "dependencies": { "koffi": "^2.9.0" },
+  "scripts": { "test": "node --test" }
+}
