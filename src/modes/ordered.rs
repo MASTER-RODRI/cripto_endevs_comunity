@@ -367,6 +367,24 @@ impl CryptoNugget {
         MasterSeed::generate()
     }
 
+    /// Arma un enlace `nugget://` que lleva la **raíz criptográfica en la query string**.
+    ///
+    /// # Por qué está detrás de un feature opt-in (`insecure-invite-url`)
+    ///
+    /// Una URL no es un canal seguro: se copia al historial del navegador y del shell, a los access
+    /// logs del servidor, al header `Referer` y a cualquier SDK de analítica que registre la vista.
+    /// Ninguna limpieza de memoria en este crate alcanza esas copias — el secreto ya salió. El
+    /// riesgo no es teórico: es la misma clase de bug que el token de reset de `app.pullrequest.com`
+    /// filtrándose a Datadog RUM (HackerOne #4071670) y el token de `salt-api` en la query string.
+    ///
+    /// Este crate no compila estos helpers salvo que quien llama active `insecure-invite-url` a
+    /// propósito. Para aprovisionar de verdad, transferí un [`crate::seed::TransferToken`] por un
+    /// canal efímero y autenticado.
+    #[cfg(feature = "insecure-invite-url")]
+    #[deprecated(
+        note = "a URL is not a secure channel; transfer a TransferToken over an ephemeral authenticated channel instead"
+    )]
+    #[allow(deprecated)]
     pub fn generar_enlace_invitacion(seed: &MasterSeed) -> String {
         format!(
             "nugget://sincronizar?v=1&semilla={}",
@@ -374,6 +392,13 @@ impl CryptoNugget {
         )
     }
 
+    /// Extrae la semilla de un enlace `nugget://`. Ver
+    /// [`CryptoNugget::generar_enlace_invitacion`] para el motivo del feature gate.
+    #[cfg(feature = "insecure-invite-url")]
+    #[deprecated(
+        note = "a URL is not a secure channel; use MasterSeed::from_transfer_token on a TransferToken"
+    )]
+    #[allow(deprecated)]
     pub fn extraer_semilla_de_enlace(enlace: &str) -> Result<MasterSeed, Error> {
         if let Some(semilla) = enlace.strip_prefix("nugget://sincronizar?v=1&semilla=") {
             MasterSeed::from_transfer_token(semilla).map_err(|_| Error::EnlaceInvalido)

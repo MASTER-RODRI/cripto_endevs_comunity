@@ -178,9 +178,9 @@ fn v1_inbound_rejects_external_aad() {
     assert_eq!(packet.version, 1);
 }
 
-// Helper — semilla bytes are not pub; round-trip via export_for_transfer.
+// Helper — semilla bytes are not pub; round-trip via export_transfer_token.
 fn semilla_as_bytes(s: &MasterSeed) -> Vec<u8> {
-    STANDARD.decode(s.export_for_transfer()).unwrap()
+    STANDARD.decode(s.export_transfer_token().as_str()).unwrap()
 }
 
 // --- Unknown wire version ---------------------------------------------------

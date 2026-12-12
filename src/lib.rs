@@ -49,4 +49,4 @@ pub use crate::packet::{
     V3_HEADER_LEN, WIRE_VERSION_V1, WIRE_VERSION_V2, WIRE_VERSION_V3,
 };
 pub use crate::persistence::{ChronoWalJournal, DualSlotContainer, WalRecoveryReport};
-pub use crate::seed::MasterSeed;
+pub use crate::seed::{MasterSeed, TransferToken};

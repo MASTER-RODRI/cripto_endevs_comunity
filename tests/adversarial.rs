@@ -159,8 +159,8 @@ fn debug_de_master_seed_no_filtra_bytes() {
     let s = format!("{:?}", semilla);
     assert!(s.contains("redacted"));
     // La representación en transferencia es base64 de 32 bytes ⇒ 44 chars.
-    let token = semilla.export_for_transfer();
-    assert!(!s.contains(&token));
+    let token = semilla.export_transfer_token();
+    assert!(!s.contains(token.as_str()));
 }
 
 #[test]

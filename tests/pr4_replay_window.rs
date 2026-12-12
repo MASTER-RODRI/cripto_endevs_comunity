@@ -111,5 +111,5 @@ fn replay_window_debug_redacts_keys() {
     let channel = ReplayWindowChannel::new(&seed, Role::Initiator, 64).unwrap();
     let debug = format!("{channel:?}");
     assert!(debug.contains("redacted"));
-    assert!(!debug.contains(&seed.export_for_transfer()));
+    assert!(!debug.contains(seed.export_transfer_token().as_str()));
 }

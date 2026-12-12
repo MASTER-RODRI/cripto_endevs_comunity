@@ -50,6 +50,11 @@ pq = [
 # need it. Enabling it in a release profile is a hard compile error, not a convention: see the
 # `compile_error!` in `src/pq/mod.rs`. Conformance runs are debug-only.
 test-vectors = ["pq"]
+# Opt-in re-export of the `nugget://` invite-URL helpers. A URL carrying the root seed is a secret
+# leak with extra steps: it lands in browser history, shell history, access logs and `Referer`
+# headers, and no amount of zeroization in this crate can reach those copies. The helpers stay
+# compiled only when a caller deliberately asks for them; nothing in this crate turns this on.
+insecure-invite-url = []
 
 [dependencies]
 aes-gcm = "0.10"
@@ -62,5 +67,9 @@ hkdf = "0.12"
 hmac = "0.12"
 ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"], optional = true }
 sha2 = "0.10"
+# Constant-time comparison. Acceptance decisions on cryptographic material (a derived nonce vs the
+# wire nonce, an X25519 low-order check, a transfer token equality) must not leak through data
+# dependent branching or `memcmp` early exit.
+subtle = "2.6"
 x25519-dalek = { version = "3", features = ["static_secrets"], optional = true }
 zeroize = { version = "1.8", features = ["derive"] }

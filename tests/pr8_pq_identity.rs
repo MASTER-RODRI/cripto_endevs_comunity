@@ -402,10 +402,10 @@ fn key_sizes_match_the_protocol() {
 #[test]
 fn existing_api_is_unaffected_by_the_pq_feature() {
     let seed = MasterSeed::generate();
-    let token = seed.export_for_transfer();
-    let restored = MasterSeed::from_transfer_token(&token).expect("token round-trip");
+    let token = seed.export_transfer_token();
+    let restored = MasterSeed::from_transfer_token(token.as_str()).expect("token round-trip");
 
-    assert_eq!(restored.export_for_transfer(), token);
+    assert_eq!(restored.export_transfer_token(), token);
     assert_eq!(seed.derive_wrap_key(b"storage").len(), 32);
     assert_ne!(seed.derive_wrap_key(b"a"), seed.derive_wrap_key(b"b"));
 }

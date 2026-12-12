@@ -7,9 +7,52 @@ use aes_gcm::aead::{OsRng, rand_core::RngCore};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hkdf::Hkdf;
 use sha2::Sha256;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::Error;
+
+/// A base64 transfer token for a [`MasterSeed`], held in memory that is wiped on drop.
+///
+/// This exists because the plain `String` returned by the deprecated
+/// [`MasterSeed::export_for_transfer`] cannot be zeroized: once it is allocated it stays in the
+/// allocator's memory until it is reused. A token is a *root key* in text form, so it gets the same
+/// treatment as the key itself — no `Clone`, no useful `Debug`, no `Display`, and a wipe on drop.
+///
+/// The one thing it cannot protect is where the caller sends it: writing the token to a log, a URL,
+/// an analytics event or a clipboard defeats it. [`TransferToken::as_str`] is the only way to read
+/// the bytes, so a grep for it finds every place a token can escape.
+pub struct TransferToken(Zeroizing<String>);
+
+impl TransferToken {
+    /// Borrows the base64 text so it can be handed to a secure, ephemeral channel.
+    ///
+    /// The returned slice points into the zeroizing buffer; do not copy it into a `String`,
+    /// a `Vec<u8>` or a format string, because none of those wipe themselves.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Consumes the token and returns the zeroizing buffer, for callers that need ownership
+    /// (for example pushing it into a channel that outlives this value).
+    pub fn into_zeroizing_string(self) -> Zeroizing<String> {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for TransferToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TransferToken(<redacted>)")
+    }
+}
+
+impl PartialEq for TransferToken {
+    fn eq(&self, other: &Self) -> bool {
+        use subtle::ConstantTimeEq;
+        self.0.as_bytes().ct_eq(other.0.as_bytes()).into()
+    }
+}
+
+impl Eq for TransferToken {}
 
 /// Semilla maestra de 256 bits con limpieza automática en RAM al destruirse.
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -56,7 +99,24 @@ impl MasterSeed {
         res
     }
 
+    /// Exporta la semilla en un [`TransferToken`] que se limpia de RAM al destruirse.
+    ///
+    /// Preferí esta funcion sobre la obsoleta [`MasterSeed::export_for_transfer`]: el `String` que
+    /// esa devuelve no se puede zeroizar y sobrevive en el allocator hasta que se reutilice.
+    pub fn export_transfer_token(&self) -> TransferToken {
+        TransferToken(Zeroizing::new(STANDARD.encode(self.bytes)))
+    }
+
     /// Exporta la semilla en Base64 para aprovisionamiento seguro entre nodos.
+    ///
+    /// # Deprecada
+    ///
+    /// El `String` que devuelve **no se puede zeroizar**, asi que la raiz queda en RAM hasta que el
+    /// allocator reutilice ese bloque. Usá [`MasterSeed::export_transfer_token`], que devuelve un
+    /// [`TransferToken`] con limpieza en `Drop` y `Debug` redactado.
+    #[deprecated(
+        note = "use MasterSeed::export_transfer_token(): the returned String cannot be zeroized"
+    )]
     pub fn export_for_transfer(&self) -> String {
         STANDARD.encode(self.bytes)
     }
