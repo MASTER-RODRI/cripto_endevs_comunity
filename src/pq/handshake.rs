@@ -59,6 +59,7 @@ use hkdf::Hkdf;
 use ml_kem::kem::Decapsulate;
 use ml_kem::{EncapsulationKey, Key as KemKey, MlKem768};
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::identity::{IdentityPublic, X25519SecretKey, verify_ed25519};
@@ -817,7 +818,10 @@ fn diffie_hellman(
     their_public: &[u8; X25519_KEY_BYTES],
 ) -> Result<[u8; X25519_KEY_BYTES], HandshakeError> {
     let shared = secret.diffie_hellman(their_public);
-    if shared == [0u8; X25519_KEY_BYTES] {
+    // Constant-time: the all-zero test is the low-order-point rejection, and a `==` on the array
+    // exits at the first non-zero byte, so the compare itself would reveal how many leading bytes
+    // of the shared secret are zero.
+    if bool::from(shared.ct_eq(&[0u8; X25519_KEY_BYTES])) {
         return Err(HandshakeError::NonContributoryKeyAgreement);
     }
     Ok(shared)

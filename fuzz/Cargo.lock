@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "cripto_endevs_comunity"
-version = "0.2.1"
+version = "0.3.1"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -149,6 +149,7 @@ dependencies = [
  "hmac",
  "ml-kem",
  "sha2 0.10.9",
+ "subtle",
  "x25519-dalek",
  "zeroize",
 ]

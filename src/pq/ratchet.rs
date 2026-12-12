@@ -63,6 +63,7 @@ use std::collections::{BTreeMap, VecDeque};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::X25519_KEY_BYTES;
@@ -1224,7 +1225,9 @@ fn diffie_hellman(
     their_public: &[u8; X25519_KEY_BYTES],
 ) -> Result<[u8; X25519_KEY_BYTES], RatchetError> {
     let shared = secret.diffie_hellman(their_public);
-    if shared == [0u8; X25519_KEY_BYTES] {
+    // Constant-time: same low-order-point rejection as the handshake, same reason — a `==` on the
+    // array short-circuits and leaks how many leading bytes were zero.
+    if bool::from(shared.ct_eq(&[0u8; X25519_KEY_BYTES])) {
         return Err(RatchetError::NonContributoryKeyAgreement);
     }
     Ok(shared)

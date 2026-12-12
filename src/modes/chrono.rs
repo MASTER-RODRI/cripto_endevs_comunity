@@ -11,6 +11,7 @@ use aes_gcm::{
 };
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 use crate::error::Error;
@@ -317,7 +318,11 @@ impl ChronoMeshNode {
             packet.timestamp_ms,
         );
 
-        if expected_nonce != packet.nonce {
+        // Constant-time: this compares a value derived from the secret `packet_prk` against bytes
+        // the peer sent, and it decides whether decryption is attempted at all. A `!=` on byte
+        // slices short-circuits on the first differing byte, which turns a stream of forged
+        // packets into a byte-at-a-time oracle on the derived nonce.
+        if !bool::from(expected_nonce.ct_eq(&packet.nonce)) {
             msg_key.zeroize();
             return Err(Error::Autenticacion);
         }
@@ -380,7 +385,8 @@ impl ChronoMeshNode {
             packet.timestamp_ms,
         );
 
-        if expected_nonce != packet.nonce {
+        // Constant-time for the same reason as `open_realtime`: see the note there.
+        if !bool::from(expected_nonce.ct_eq(&packet.nonce)) {
             msg_key.zeroize();
             return Err(Error::Autenticacion);
         }
