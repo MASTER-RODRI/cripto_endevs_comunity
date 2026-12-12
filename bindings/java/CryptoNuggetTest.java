@@ -27,8 +27,11 @@ public final class CryptoNuggetTest {
         }
 
         try (CryptoNuggetBridge bridge = new CryptoNuggetBridge(libraryPath)) {
-            String pathIsRequired = checkPathIsRequired();
-            expect("the library path is required, never guessed", pathIsRequired == null);
+            // The helper returns the rejection message when the constructor refused, and null when it
+            // did not — so a working guard yields a NON-null value. (The first version of this test
+            // asserted the opposite and failed in CI, where alone it could run.)
+            String rejectionMessage = checkPathIsRequired();
+            expect("the library path is required, never guessed", rejectionMessage != null);
 
             byte[] seed = bridge.generateMasterSeed();
             expect("the seed is 32 bytes", seed.length == 32);
