@@ -6,16 +6,27 @@
 # written to end.
 #
 # Toolchains -- two spellings, deliberately:
-#   * `dtolnay/rust-toolchain@stable`  -> CURRENT STABLE, moves with every Rust release.
-#   * `dtolnay/rust-toolchain@1.95.0`  -> the pinned MSRV. `Cargo.toml` declares
+#   * `dtolnay/rust-toolchain` at the `stable` tag  -> CURRENT STABLE, moves with every Rust release.
+#   * `dtolnay/rust-toolchain` at the `1.95.0` tag   -> the pinned MSRV. `Cargo.toml` declares
 #     `rust-version = "1.95"` and `edition = "2024"`, so this leg is the one that fails if the
 #     crate ever starts needing a newer compiler than it advertises.
 # As of this commit those two resolve to the same compiler (1.95.0). That is expected: the gap
 # opens by itself the next time a Rust release lands, and the MSRV leg is what will notice.
 #
-# Action version pinning is consistent on purpose: `actions/checkout@v4` to fetch the tree and
+# Every `uses:` below is pinned to a full commit SHA with the human-readable tag in a trailing
+# comment. A tag is a pointer its owner can repoint at any commit; that is how the August 2026
+# `arrayref` compromise and the `proc-macro1` typosquat reached thousands of builds. A SHA cannot
+# move. Updating an action means changing the SHA and its comment together, which is a reviewable
+# diff rather than an invisible upgrade.
+#
+# Every checkout sets `persist-credentials: false`. By default `actions/checkout` writes the job's
+# `GITHUB_TOKEN` into `.git/config` and leaves it there for the rest of the job, where any build
+# script — `build.rs`, a proc macro, a test — can read it and push or exfiltrate. No job here pushes,
+# so none of them needs those credentials on disk.
+#
+# Action choice is consistent on purpose: `actions/checkout` to fetch the tree and
 # `dtolnay/rust-toolchain` to install the compiler, never a mix with hand-written `rustup` steps.
-# `Swatinem/rust-cache@v2` is attached only to jobs that compile: this crate builds `ml-kem`
+# `Swatinem/rust-cache` is attached only to jobs that compile: this crate builds `ml-kem`
 # (a ~600 KiB-a-month-of-CI-sized dependency tree), while `fmt` compiles nothing.
 #
 # NOTE: every cargo command below passes `--locked`, so a stale or hand-edited `Cargo.lock` fails
@@ -75,8 +86,10 @@ jobs:
     name: fmt (rustfmt --check)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
       - name: cargo fmt --all -- --check
@@ -106,11 +119,13 @@ jobs:
           - ubuntu-latest
           - windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: clippy-${{ matrix.os }}
       - name: cargo clippy --all-targets --all-features --locked -- -D warnings
@@ -149,9 +164,11 @@ jobs:
           - name: no-default-features
             args: --no-default-features
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: test-${{ matrix.configuration.name }}
       - name: cargo test --locked ${{ matrix.configuration.args }}
@@ -168,9 +185,11 @@ jobs:
     name: MSRV 1.95.0 (Cargo.toml rust-version)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.95.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: msrv-1.95.0
       - name: cargo check --all-targets --all-features --locked (MSRV 1.95.0)
@@ -188,9 +207,11 @@ jobs:
     name: published vectors are current
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: vectors
       - name: cargo run --features test-vectors --example vectors --locked -- --check
@@ -213,9 +234,11 @@ jobs:
     name: release build refuses the test-vectors seam
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: release-guard
       - name: "negative control: cargo build --release --lib --features test-vectors MUST fail"
@@ -267,9 +290,11 @@ jobs:
     env:
       RUSTDOCFLAGS: "-D warnings -A rustdoc::private_intra_doc_links -A rustdoc::bare_urls"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: doc
       - name: cargo doc --no-deps --locked
@@ -296,19 +321,21 @@ jobs:
     name: supply chain (audit + deny)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: supply-chain
       # Pinned installs: an unpinned `cargo install` makes the gate's own toolchain a supply-chain
       # hole, which is the exact class of problem this job is here to close.
       - name: install cargo-audit
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-audit@0.22.1
       - name: install cargo-deny
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-deny@0.22.3
       # A stale advisory database is a silent pass, so the fetch is explicit and allowed to fail
@@ -339,9 +366,11 @@ jobs:
       run:
         working-directory: fuzz
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: fuzz-smoke
       - name: deterministic campaign over the committed corpus

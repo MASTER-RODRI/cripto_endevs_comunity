@@ -163,3 +163,13 @@ The verifier also confirmed what was right: `tests/vectors/` byte-identical to `
 wire break), every `path:line` citation it sampled resolves, `cargo deny` really runs all four
 sections, the fuzz job really fails on an injected panic (exit 1, 16602 findings), and the receive
 counter advances only after authentication.
+
+**L12** (supply chain, follow-up) — the workflow pinned every action to a mutable tag
+(`actions/checkout@v4`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`,
+`taiki-e/install-action@v2`). A tag is a pointer its owner can repoint at any commit, which is the
+mechanism behind the August 2026 `arrayref` compromise and the `proc-macro1` typosquat recorded in
+`docs/ATTACK-CASES.md` A4 — the very class this branch added a job to detect. All 28 `uses:` lines now
+name a full commit SHA with the tag in a trailing comment, so an action upgrade is a reviewable diff
+instead of an invisible one. Every checkout also sets `persist-credentials: false`: by default
+`actions/checkout` writes the job's `GITHUB_TOKEN` into `.git/config` for the rest of the job, where
+any build script, proc macro or test can read it. No job here pushes, so none needs it on disk.
