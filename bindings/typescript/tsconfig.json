@@ -1,10 +1,15 @@
 {
   "compilerOptions": {
     "target": "ES2023",
-    "lib": ["ES2023", "ESNext.Disposable"],
+    "lib": [
+      "ES2023",
+      "ESNext.Disposable"
+    ],
     "module": "NodeNext",
     "moduleResolution": "nodenext",
-    "types": ["node"],
+    "types": [
+      "node"
+    ],
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
@@ -12,5 +17,10 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["cryptonugget.ts", "cryptonugget.test.ts"]
+  "include": [
+    "cryptonugget.ts",
+    "cryptonugget.test.ts",
+    "pq.ts",
+    "pq.conformance.test.ts"
+  ]
 }
