@@ -1,6 +1,10 @@
 /*
  * CryptoNugget v0.5 - C/C++ Header for Universal FFI Integration
- * Compatible with C99, C++, Go (cgo), Python (cffi/ctypes), and JNI.
+ *
+ * C99, and consumable from C++, Go (cgo), Python (ctypes/cffi) and JNI: nothing here is C11-only and
+ * every type is a fixed width. "Consumable" is not "wrapped". This header is the only binding C and
+ * C++ have, and it is the source every other wrapper reads; see bindings/README.md for which
+ * languages actually have one and which one CI executes.
  */
 #ifndef CRYPTONUGGET_H
 #define CRYPTONUGGET_H

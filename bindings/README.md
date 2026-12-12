@@ -27,6 +27,8 @@ still exported, so a caller can bind them by hand)
 | **TypeScript / Node** | ✅ | ✅ | `typescript/cryptonugget.ts` + `typescript/pq.ts` (koffi, Node 22.6+) | CI job `bindings-node`, **and conformance to the published vectors** |
 | **Java** | ✅ | ❌ | `java/CryptoNuggetBridge.java` (Panama FFM, JDK 22+) | CI job `bindings-java` |
 | **.NET / C#** | ✅ | ❌ | `csharp/CryptoNuggetInterop.cs` (P/Invoke) | CI job `bindings-csharp` |
+| **Go** | ❌ | ❌ | none — the header is `import "C"`-compatible as it stands | **nothing** |
+| **Python** | ❌ | ❌ | none — every prototype is `ctypes`/`cffi`-describable | **nothing** |
 
 ### What this means in practice
 
@@ -46,6 +48,12 @@ still exported, so a caller can bind them by hand)
   open packets. That is the crate's original product, and it is tested against the real shared library.
 - **The post-quantum module still has no typed wrapper in Java or C#.** The 26 `cn_pq_*` symbols *are*
   exported, so a caller can bind them by hand — the gap is the convenient layer, not the capability.
+- **Go and Python are where Java and TypeScript were before their wrappers existed.** The first line of
+  `c/cryptonugget.h` says the header is compatible with Go (cgo) and Python (cffi/ctypes), and that is
+  true of the *ABI*: `#include`-ing it from cgo and describing its 37 prototypes with `cffi` both work
+  by construction. It is not a claim that a binding exists. There is no Go package, no Python module,
+  no example and no test for either in this repository, and the matrix says `❌` for both halves rather
+  than implying otherwise. A language is only `✅` here when a CI job executes it.
 - **CI exercises the bindings on Linux only.** The crate builds `.dylib` and `.dll` (the test matrix
   runs on Windows), but the three binding jobs run on `ubuntu-latest`, so the binding code paths on
   macOS and Windows are untested.
@@ -117,8 +125,12 @@ failing loudly.
    only part that is more work than koffi.
 2. **Extend C# to `cn_pq_*`** — now the cheapest of the two, because `bindings-csharp` exists and the
    wrapper is a `P/Invoke` declaration per symbol.
-3. **Run the three binding jobs on Windows and macOS** so the `.dll` and `.dylib` paths stop being
-   theory.
+3. **A Go binding (`cgo`)** — the toolchain is available and the header needs no changes, so it can be
+   proven locally before it is pushed, exactly as TypeScript was. `cgo` costs one `import "C"` block
+   and a Go-typed wrapper; the `[]byte`/`C.size_t` conversions are the only fiddly part.
+4. **A Python binding (`cffi`)** — the lowest-effort of the remaining surfaces, because `cffi` reads the
+   prototypes from the header itself. Worth it for scripting and test harnesses rather than products.
+5. **Run the binding jobs on Windows and macOS** so the `.dll` and `.dylib` paths stop being theory.
 
 ## See also
 
