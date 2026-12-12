@@ -28,6 +28,8 @@ public final class CryptoNuggetBridge {
      * el primer código legacy libre es {@code -31}, que es el que usan Rust y el header de C.
      */
     public static final int CN_ERR_IO = -31;
+    /** Tope de mensajes por clave alcanzado: hay que reconstruir el canal con una semilla nueva. */
+    public static final int CN_ERR_MESSAGE_LIMIT = -32;
 
     /**
      * Metadatos extraídos de la cabecera Wire v3 sin necesidad de descifrar el paquete.

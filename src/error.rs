@@ -40,6 +40,9 @@ pub enum Error {
     FfiParametroInvalido,
     /// Error de entrada/salida (I/O) en disco o almacenamiento persistente.
     Io(String),
+    /// Tope de mensajes por clave alcanzado: el canal ya no cifra ni descifra más con esta clave y
+    /// hay que establecer uno nuevo desde una semilla nueva (nonce de 96 bits, bound de cumpleaños).
+    LimiteMensajesPorClave,
 }
 
 impl Error {
@@ -67,6 +70,9 @@ impl Error {
             // first free legacy code is `-31`. Keeping I/O here rather than widening the pq
             // range means a C caller never has to disambiguate two meanings for one integer.
             Error::Io(_) => -31,
+            // Next free legacy code after `-31`. Still outside the pq range, so the reservation
+            // above keeps holding; `-33` and up remain unassigned.
+            Error::LimiteMensajesPorClave => -32,
         }
     }
 }
@@ -118,6 +124,10 @@ impl std::fmt::Display for Error {
                 "Parámetro FFI inválido (puntero nulo o capacidad de buffer insuficiente)"
             ),
             Error::Io(e) => write!(f, "Error de entrada/salida (I/O) en almacenamiento: {}", e),
+            Error::LimiteMensajesPorClave => write!(
+                f,
+                "Tope de mensajes por clave alcanzado: establezca un canal nuevo desde una semilla nueva"
+            ),
         }
     }
 }

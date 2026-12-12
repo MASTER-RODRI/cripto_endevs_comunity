@@ -27,6 +27,8 @@ export enum CryptoNuggetErrorCode {
   // CN_ERR_PQ_NO_SENDING_CHAIN in the C header: a TypeScript caller saw "no sending chain yet"
   // and reported it as an I/O failure. I/O is -31 in Rust, in the C header, and here.
   Io = -31,
+  /** The per-key message ceiling is reached: this channel must be rebuilt from a fresh seed. */
+  LimiteMensajesPorClave = -32,
 }
 
 export interface PacketV3Header {
