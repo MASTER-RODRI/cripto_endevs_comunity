@@ -173,6 +173,7 @@ binding cannot extend it:
 | Java | a `byte[]` | best effort: `Arrays.fill` overwrites *this* copy, and the FFM layer may have produced others |
 | Node / TypeScript | a `Uint8Array` | best effort: `fill(0)`, but V8 may move or copy the buffer and temporary copies can outlive the call |
 | .NET / C# | a `byte[]` | `CryptographicOperations.ZeroMemory` clears this array; marshalling may have copied it |
+| Go | a `[]byte` | yes, for this slice: overwrite it and stop referencing it. The cgo call copies nothing, so the caller's slice is the only copy — but Go's garbage collector may have moved it before you do |
 
 So a binding that exports an identity seed should treat it as a value with a short life it cannot
 fully control: import it, derive what you need, overwrite the array, and do not hold it in long-lived

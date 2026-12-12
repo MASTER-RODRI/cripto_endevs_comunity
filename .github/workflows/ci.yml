@@ -521,3 +521,47 @@ jobs:
         env:
           CRYPTONUGGET_LIBRARY: ${{ github.workspace }}/target/release/libcripto_endevs_comunity.so
         run: dotnet run --project CryptoNuggetTest.csproj --configuration Release
+
+  # ---------------------------------------------------------------------------------------------
+  # The Go binding, linked against the crate's staticlib (task T8 of `odd/tasks/pq-bindings-parity.md`).
+  #
+  # Go is the only binding here that does not load the shared library. The crate builds a `staticlib`
+  # as well as a `cdylib`, so `bindings/go` links `libcripto_endevs_comunity.a` at build time and the
+  # test binary contains the library: no `LD_LIBRARY_PATH`, no dlopen, no runtime search order to get
+  # wrong. The only way to reach a different library is to change what the build linked.
+  #
+  # The package exposes both halves, so it requires a default-features build. `--no-default-features`
+  # exports none of the 26 `cn_pq_*` symbols and the package would not link -- a build failure rather
+  # than a runtime surprise, which is the point.
+  #
+  # `gofmt -l` is a separate step because it is the one Go convention the compiler does not enforce.
+  # ---------------------------------------------------------------------------------------------
+  bindings-go:
+    name: Go binding (cgo, static link)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bindings-go
+      # Pinned to a commit SHA like every other action here; resolved from the repository's own refs.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.23.x"
+          cache: false
+      - name: build the staticlib the binding links
+        run: cargo build --release --lib --locked
+      - name: gofmt
+        working-directory: bindings/go
+        run: test -z "$(gofmt -l .)"
+      - name: go vet
+        working-directory: bindings/go
+        run: go vet ./...
+      - name: go test
+        working-directory: bindings/go
+        run: go test -count=1 ./...

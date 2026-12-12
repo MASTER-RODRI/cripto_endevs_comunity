@@ -341,9 +341,10 @@ What a binding must do:
 
 ---
 
-## 8. The Node, Java and C# bindings
+## 8. The Node, Java, C# and Go bindings
 
-All three load the shared library this crate builds. They call into it; they are not header parsers.
+The first three load the shared library this crate builds; Go links its `staticlib` instead. All four
+call into it; none is a header parser.
 
 Build the library first, then point the binding at it — **neither guesses a path**, because loading an
 unexpected `.so` into a process that handles keys is worse than failing loudly:
@@ -457,6 +458,42 @@ cd bindings/java && javac -d . CryptoNuggetBridge.java CryptoNuggetTest.java \
      java --enable-native-access=ALL-UNNAMED -cp . com.endevs.cryptonugget.CryptoNuggetTest
 ```
 
+### Go
+
+`bindings/go` uses `cgo` over the same header, and it is the one binding that does **not** load a
+library: the crate builds a `staticlib`, so the archive is linked at build time and the binary contains
+it. There is no `LD_LIBRARY_PATH` and no search order to get wrong.
+
+```bash
+cargo build --release --lib
+cd bindings/go && go test ./...
+```
+
+```go
+seed, err := cryptonugget.GenerateMasterSeed()
+if err != nil { log.Fatal(err) }
+
+sender, err := cryptonugget.NewMeshNode(seed, "my-app", 1, 1, 60_000)
+if err != nil { log.Fatal(err) }
+defer sender.Free()
+
+receiver, err := cryptonugget.NewMeshNode(seed, "my-app", 2, 1, 60_000)
+if err != nil { log.Fatal(err) }
+defer receiver.Free()
+
+packet, err := sender.SealRealtime([]byte("hola"), nil, 1_000)
+if err != nil { log.Fatal(err) }
+opened, err := receiver.OpenRealtime(packet, nil, 1_000)
+```
+
+Every failure is a `*cryptonugget.Error` carrying `Code`, `Op` and the symbolic `Name` the library
+reports, so `errors.Is(err, &cryptonugget.Error{Code: cryptonugget.ErrAuthFailed})` works. `Free` is
+idempotent and every method on a freed value returns an error instead of reaching native code. The
+post-quantum surface is `Identity`, `PreKeyStore`, `PreKeyBundle` and `Session` in the same package.
+
+`bindings/go` also replays the published vectors — byte equality for `g1`, acceptance for `g2`, ABI
+codes for `g5` — so the Go wrapper is checked against the same file the Rust suite pins.
+
 ### C#
 
 `bindings/csharp` uses `P/Invoke` over the same ABI (`net8.0`, `SafeHandle` for deterministic
@@ -489,8 +526,8 @@ binding that stops working breaks the build rather than the consumer.
 
 ### What these bindings do **not** cover
 
-TypeScript wraps both halves: `cryptonugget.ts` for the symmetric `cn_mesh_*` surface and `pq.ts` for
-the post-quantum one. **Java and C# wrap only the symmetric surface.** The post-quantum module — PQXDH,
+TypeScript and Go wrap both halves: `cryptonugget.ts` plus `pq.ts` for Node, and one `cryptonugget`
+package for Go. **Java and C# wrap only the symmetric surface.** The post-quantum module — PQXDH,
 the Double Ratchet, forward secrecy, post-compromise security, signed prekeys — has no typed wrapper
 in either; those 26 `cn_pq_*` symbols are exported, so a caller can bind them by hand, but the
 convenient layer does not exist yet. The full capability matrix, the platform caveats, what the vectors

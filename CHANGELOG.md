@@ -10,6 +10,17 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 
 ### Added
 
+- **A Go binding at full parity, statically linked.** `bindings/go` covers the symmetric `cn_mesh_*`
+  surface and the post-quantum half — identity, prekey store, signed prekey bundles, PQXDH, both ratchet
+  directions and sealed state — through `cgo` over `bindings/c/cryptonugget.h`. It is the only binding in
+  this repository that does not load a library: the crate builds a `staticlib`, so the test binary
+  contains it and there is no `LD_LIBRARY_PATH`, no `dlopen` and no runtime search order to get wrong.
+  Because it exposes both halves it requires a default-features build, which is a link failure rather
+  than a runtime surprise. Two suites make it a verification: one drives the handshake, both ratchet
+  directions, empty payloads, AAD, sealed-state restore and the `-28` rollback floor, and the other
+  replays `tests/vectors/ratchet_v4.json` — byte equality for `g1`, the responder side of `g2`, and the
+  ABI code of all nine `g5` refusals. A new `bindings-go` CI job builds the archive, checks `gofmt`,
+  runs `go vet` and executes the tests.
 - **The post-quantum surface is usable from TypeScript, and proven against the published vectors.**
   `bindings/typescript/pq.ts` wraps all 26 `cn_pq_*` symbols — identity, one-time-prekey store, signed
   prekey bundles, PQXDH, both ratchet directions and sealed session state — with typed classes, a
