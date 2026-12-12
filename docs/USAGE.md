@@ -414,6 +414,15 @@ Both bindings run in CI against the library built from the same commit (`.github
 jobs `bindings-node` and `bindings-java`), so a binding that stops working breaks the build rather
 than the consumer.
 
+### What these bindings do **not** cover
+
+Both wrap only the symmetric `cn_mesh_*` surface. The post-quantum module — PQXDH, the Double
+Ratchet, forward secrecy, post-compromise security, signed prekeys — has **no typed wrapper** in
+Java, TypeScript or C#; those 25 `cn_pq_*` symbols are exported, so a caller can bind them by hand,
+but nothing convenient exists yet. The .NET wrapper covers the symmetric surface too and has no CI
+job, so it is unverified. The full capability matrix, the platform caveats and the pending work are
+in [`../bindings/README.md`](../bindings/README.md).
+
 ## See also
 
 - [`ATTACK-CASES.md`](./ATTACK-CASES.md) — the dated incident register behind these rules.
