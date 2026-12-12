@@ -19,6 +19,14 @@
 # move. Updating an action means changing the SHA and its comment together, which is a reviewable
 # diff rather than an invisible upgrade.
 #
+# WHY `dtolnay/rust-toolchain` NEEDS `with: toolchain:` AND THE OTHERS DO NOT. That action picks the
+# toolchain to install from the `@rev` it is invoked through (`@stable`, `@1.95.0`), and the
+# `toolchain` input is what overrides that. Pinning it to a 40-hex SHA therefore removes the only
+# thing it was reading, so every step below passes `toolchain:` explicitly. Getting this wrong does
+# not fail loudly at review time, it fails on the runner. Its own README also warns that a pinned
+# SHA must be a commit inside the `master` history, or it is eventually garbage-collected and the
+# workflow breaks; all five SHAs here were resolved from that repository's own refs.
+#
 # Every checkout sets `persist-credentials: false`. By default `actions/checkout` writes the job's
 # `GITHUB_TOKEN` into `.git/config` and leaves it there for the rest of the job, where any build
 # script — `build.rs`, a proc macro, a test — can read it and push or exfiltrate. No job here pushes,

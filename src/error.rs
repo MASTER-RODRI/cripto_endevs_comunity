@@ -36,8 +36,15 @@ pub enum Error {
     AadDemasiadoLargo,
     /// El hash acumulativo de integridad (SHA-256) o cadena WAL no coincide con el estado esperado.
     IntegridadContextoCorrupta,
-    /// Error de puntero nulo, buffer insuficiente o pánico capturado en la frontera FFI.
+    /// Error de puntero nulo, buffer insuficiente o longitud inválida en la frontera FFI.
     FfiParametroInvalido,
+    /// Pánico capturado en la frontera FFI: es un fallo del crate, no del llamador.
+    ///
+    /// Se separó de [`Error::FfiParametroInvalido`] porque un integrador de C necesita distinguir
+    /// "llamé mal" de "la librería explotó". Colapsados en un solo código, un `catch_unwind` que
+    /// atrapa un bug de índices es indistinguible de un puntero nulo, y el llamador reintenta en
+    /// lugar de reportar.
+    Panico,
     /// Error de entrada/salida (I/O) en disco o almacenamiento persistente.
     Io(String),
     /// Tope de mensajes por clave alcanzado: el canal ya no cifra ni descifra más con esta clave y
@@ -73,6 +80,9 @@ impl Error {
             // Next free legacy code after `-31`. Still outside the pq range, so the reservation
             // above keeps holding; `-33` and up remain unassigned.
             Error::LimiteMensajesPorClave => -32,
+            // `-33` es el pánico capturado. Fuera del rango `pq` (`-17..-30`) y después de `-31`/`-32`
+            // para no reordenar ningún código ya publicado.
+            Error::Panico => -33,
         }
     }
 }
@@ -122,6 +132,10 @@ impl std::fmt::Display for Error {
             Error::FfiParametroInvalido => write!(
                 f,
                 "Parámetro FFI inválido (puntero nulo o capacidad de buffer insuficiente)"
+            ),
+            Error::Panico => write!(
+                f,
+                "Pánico capturado en la frontera FFI (fallo interno del crate, no del llamador)"
             ),
             Error::Io(e) => write!(f, "Error de entrada/salida (I/O) en almacenamiento: {}", e),
             Error::LimiteMensajesPorClave => write!(

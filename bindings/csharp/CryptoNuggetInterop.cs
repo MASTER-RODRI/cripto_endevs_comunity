@@ -41,7 +41,10 @@ namespace CryptoNugget.Interop
         // an I/O failure. I/O is -31 in Rust, in the C header, and now here too.
         Io = -31,
         // Per-key message ceiling reached: rebuild the channel from a fresh seed.
-        LimiteMensajesPorClave = -32
+        LimiteMensajesPorClave = -32,
+        // A panic was caught at the FFI boundary: a crate bug, not a caller error. Do not retry
+        // with the same arguments; report it.
+        Panico = -33
     }
 
     public sealed class CryptoNuggetException : Exception

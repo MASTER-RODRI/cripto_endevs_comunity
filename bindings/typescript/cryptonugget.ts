@@ -29,6 +29,8 @@ export enum CryptoNuggetErrorCode {
   Io = -31,
   /** The per-key message ceiling is reached: this channel must be rebuilt from a fresh seed. */
   LimiteMensajesPorClave = -32,
+  /** A panic was caught at the FFI boundary: a crate bug, not a caller error. */
+  Panico = -33,
 }
 
 export interface PacketV3Header {

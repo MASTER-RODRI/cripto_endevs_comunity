@@ -46,6 +46,23 @@ const WAL_FRAME_OVERHEAD: usize = 4 + 4 + 32 + 32;
 /// Owned exclusively by the caller that received it from [`cn_mesh_new`] and reclaimable only
 /// through [`cn_mesh_free`]. Callers must treat the value as an opaque pointer: its layout is not
 /// part of the ABI and may change without notice.
+///
+/// # Moverse sí, compartirse no
+///
+/// La obligación era y sigue siendo prosa: "ninguna otra llamada en vuelo, en ningún hilo". Se
+/// evaluó hacerla cumplir por tipos con un `PhantomData<Cell<()>>` (`Send` pero no `Sync`) y se
+/// descartó a propósito, no por olvido:
+///
+/// - Los consumidores reales de este handle son C, C#, Java y TypeScript. Ninguno ve un tipo de
+///   Rust, así que un bound de `Send`/`Sync` no los alcanza: protegería solo a los llamadores Rust
+///   de esta misma capa, que son los que menos lo necesitan.
+/// - El marcador rompe `UnwindSafe`, así que cada uno de los `catch_unwind` de este archivo tendría
+///   que envolverse en `AssertUnwindSafe`, debilitando una garantía real para documentar otra que
+///   el público objetivo no puede leer.
+///
+/// Lo que sí protege de verdad al llamador externo es el `Mutex` interno del tracker de recepción
+/// y el contrato escrito. Si en el futuro se publica una API segura para Rust sobre este handle,
+/// ahí el marcador pasa a tener sentido y hay que agregarlo.
 pub struct CnMeshHandle {
     node: ChronoMeshNode,
     wrap_key: [u8; 32],
@@ -173,7 +190,7 @@ pub unsafe extern "C" fn cn_generate_master_seed(out_seed_32: *mut u8) -> i32 {
         }
         0
     })
-    .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+    .unwrap_or_else(|_| Error::Panico.to_ffi_code())
 }
 
 /// Crea una instancia de `CnMeshHandle` (Nodo distribuido + Contenedor Dual-Slot + WAL).
@@ -207,31 +224,109 @@ pub unsafe extern "C" fn cn_mesh_new(
     boot_epoch: u64,
     max_time_drift_ms: u64,
 ) -> *mut CnMeshHandle {
+    catch_unwind(|| unsafe {
+        mesh_new_core(
+            seed_ptr,
+            seed_len,
+            context_ptr,
+            context_len,
+            node_id,
+            boot_epoch,
+            max_time_drift_ms,
+        )
+    })
+    .unwrap_or(Err(Error::Panico))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// Igual que [`cn_mesh_new`], pero devuelve un **código de error** en lugar de un `NULL` ambiguo.
+///
+/// [`cn_mesh_new`] colapsa en un solo `NULL` tres causas distintas: puntero nulo o longitud
+/// inválida, semilla rechazada, y pánico capturado. Desde que existe [`Error::Panico`] (`-33`), esa
+/// es la única entrada donde un integrador todavía no puede distinguir un bug del crate de un error
+/// propio. Esta variante es **aditiva**: `cn_mesh_new` se queda como está para no romper la ABI.
+///
+/// Devuelve `0` en éxito y escribe el handle en `out_handle`; en error devuelve un código negativo
+/// y deja `*out_handle` en `NULL`.
+///
+/// # Safety
+/// Las mismas obligaciones que [`cn_mesh_new`], más: `out_handle` debe ser un puntero válido y
+/// alineado a un `*mut CnMeshHandle` escribible, o nulo (en cuyo caso devuelve `-16`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cn_mesh_new_ex(
+    seed_ptr: *const u8,
+    seed_len: usize,
+    context_ptr: *const u8,
+    context_len: usize,
+    node_id: u32,
+    boot_epoch: u64,
+    max_time_drift_ms: u64,
+    out_handle: *mut *mut CnMeshHandle,
+) -> i32 {
     catch_unwind(|| {
-        if seed_ptr.is_null() || seed_len != 32 {
-            return std::ptr::null_mut();
+        if out_handle.is_null() {
+            return Error::FfiParametroInvalido.to_ffi_code();
         }
-        let seed_slice = unsafe { slice::from_raw_parts(seed_ptr, 32) };
+        unsafe { *out_handle = std::ptr::null_mut() };
+        match unsafe {
+            mesh_new_core(
+                seed_ptr,
+                seed_len,
+                context_ptr,
+                context_len,
+                node_id,
+                boot_epoch,
+                max_time_drift_ms,
+            )
+        } {
+            Ok(handle) => {
+                unsafe { *out_handle = handle };
+                0
+            }
+            Err(error) => error.to_ffi_code(),
+        }
+    })
+    .unwrap_or_else(|_| Error::Panico.to_ffi_code())
+}
+
+/// Núcleo compartido por [`cn_mesh_new`] y [`cn_mesh_new_ex`].
+///
+/// Se separó para que las dos variantes no puedan divergir en qué construyen, y para que la
+/// variante que reporta códigos pueda decir cuál de las tres causas falló.
+unsafe fn mesh_new_core(
+    seed_ptr: *const u8,
+    seed_len: usize,
+    context_ptr: *const u8,
+    context_len: usize,
+    node_id: u32,
+    boot_epoch: u64,
+    max_time_drift_ms: u64,
+) -> Result<*mut CnMeshHandle, Error> {
+    if seed_ptr.is_null() || seed_len != 32 {
+        return Err(Error::FfiParametroInvalido);
+    }
+    let seed_slice = unsafe { slice::from_raw_parts(seed_ptr, 32) };
+    // El buffer temporal se borra: la copia en pila de la raíz sobrevive al `from_bytes`, que la
+    // recibe por valor, y sin esto quedaba en el stack hasta que algo reutilizara ese frame.
+    let seed = {
+        use zeroize::Zeroize;
         let mut seed_arr = [0u8; 32];
         seed_arr.copy_from_slice(seed_slice);
-        let Ok(seed) = MasterSeed::from_bytes(seed_arr) else {
-            return std::ptr::null_mut();
-        };
-        let Ok(context) = (unsafe { slice_from_raw(context_ptr, context_len) }) else {
-            return std::ptr::null_mut();
-        };
+        let seed = MasterSeed::from_bytes(seed_arr);
+        seed_arr.zeroize();
+        seed?
+    };
+    let context = unsafe { slice_from_raw(context_ptr, context_len) }?;
 
-        let wrap_key = seed.derive_wrap_key(context);
-        let node = ChronoMeshNode::new(&seed, context, node_id, boot_epoch, max_time_drift_ms);
+    let wrap_key = seed.derive_wrap_key(context);
+    let node = ChronoMeshNode::new(&seed, context, node_id, boot_epoch, max_time_drift_ms);
 
-        Box::into_raw(Box::new(CnMeshHandle {
-            node,
-            wrap_key,
-            dual_slot: DualSlotContainer::new(),
-            wal: ChronoWalJournal::new(),
-        }))
-    })
-    .unwrap_or(std::ptr::null_mut())
+    Ok(Box::into_raw(Box::new(CnMeshHandle {
+        node,
+        wrap_key,
+        dual_slot: DualSlotContainer::new(),
+        wal: ChronoWalJournal::new(),
+    })))
 }
 
 /// Libera de forma segura el handle y limpia todas las claves en memoria (`Zeroize`).
@@ -331,7 +426,7 @@ pub unsafe extern "C" fn cn_mesh_seal_realtime(
             Err(e) => e.to_ffi_code(),
         }
     })
-    .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+    .unwrap_or_else(|_| Error::Panico.to_ffi_code())
 }
 
 /// Abre y autentica un paquete en tiempo real verificando TTL temporal y ventana anti-replay.
@@ -415,7 +510,7 @@ pub unsafe extern "C" fn cn_mesh_open_realtime(
             Err(e) => e.to_ffi_code(),
         }
     })
-    .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+    .unwrap_or_else(|_| Error::Panico.to_ffi_code())
 }
 
 /// Abre un registro o archivo persistido en el pasado (sin expiración de TTL, ideal tras apagones).
@@ -472,7 +567,7 @@ pub unsafe extern "C" fn cn_mesh_open_persisted(
             Err(e) => e.to_ffi_code(),
         }
     })
-    .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+    .unwrap_or_else(|_| Error::Panico.to_ffi_code())
 }
 
 /// Cifra un registro y lo empaqueta en un Frame WAL encadenado por SHA-256 listo para append en disco.
@@ -534,7 +629,7 @@ pub unsafe extern "C" fn cn_mesh_seal_wal_frame(
             Err(e) => e.to_ffi_code(),
         }
     })
-    .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+    .unwrap_or_else(|_| Error::Panico.to_ffi_code())
 }
 
 /// Exporta un snapshot Dual-Slot A/B resistente a apagones con el estado completo del nodo.
@@ -590,7 +685,7 @@ pub unsafe extern "C" fn cn_mesh_export_dualslot_state(
             Err(e) => e.to_ffi_code(),
         }
     })
-    .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+    .unwrap_or_else(|_| Error::Panico.to_ffi_code())
 }
 
 /// Importa y auto-repara el estado del nodo desde un blob Dual-Slot tras un apagón o reinicio.
@@ -637,7 +732,7 @@ pub unsafe extern "C" fn cn_mesh_import_dualslot_state(
             Err(e) => e.to_ffi_code(),
         }
     })
-    .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+    .unwrap_or_else(|_| Error::Panico.to_ffi_code())
 }
 
 /// Obtiene el hash SHA-256 de integración actual (32 bytes) para auditoría entre nodos.
@@ -671,7 +766,7 @@ pub unsafe extern "C" fn cn_mesh_get_integrity_sha256(
         }
         0
     })
-    .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+    .unwrap_or_else(|_| Error::Panico.to_ffi_code())
 }
 
 /// C ABI for the post-quantum Double Ratchet (`src/pq`, `docs/PROTOCOL.md` §3–§7).
@@ -1075,7 +1170,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Generates a fresh identity from the operating-system entropy source.
@@ -1100,7 +1195,7 @@ pub mod pq {
                 Err(error) => identity_error_code(error),
             }
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Releases an identity handle and zeroizes its key material.
@@ -1167,7 +1262,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Writes the §3 fingerprint of an identity, the value a human compares out of band.
@@ -1202,7 +1297,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Exports the identity's 128-byte secret seed (`docs/PROTOCOL.md` §3.3).
@@ -1256,7 +1351,7 @@ pub mod pq {
             bytes.zeroize();
             code
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Signs a message with the identity's Ed25519 key, producing 64 bytes (RFC 8032).
@@ -1305,7 +1400,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     // ------------------------------------------------------------------ prekey bundle
@@ -1370,7 +1465,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Parses a bundle from the wire, verifying `spk_sig` before it is usable (§3.1, §3.4).
@@ -1407,7 +1502,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Serializes a bundle: 1349 bytes without a one-time prekey, 1385 with one (§3.1).
@@ -1449,7 +1544,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Re-verifies `spk_sig` against the bundle's own `ik_sig` (§3.1).
@@ -1475,7 +1570,7 @@ pub mod pq {
                 Err(error) => identity_error_code(error),
             }
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Writes the §3 fingerprint of the bundle's identity components (32 bytes).
@@ -1511,7 +1606,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Releases a bundle handle.
@@ -1562,7 +1657,7 @@ pub mod pq {
             };
             0
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Releases a one-time-prekey store and zeroizes every key it still holds.
@@ -1624,7 +1719,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Stores a caller-supplied one-time-prekey secret under `id`.
@@ -1663,7 +1758,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Writes the 32-byte public half of an unpublished one-time prekey.
@@ -1702,7 +1797,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     // ------------------------------------------------------------------ handshake
@@ -1781,7 +1876,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Runs the §5 handshake as the responder: verifies an initial message and returns a session.
@@ -1871,7 +1966,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     // ------------------------------------------------------------------ session
@@ -1944,7 +2039,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Opens and authenticates one §4 packet, committing the ratchet only after it verifies.
@@ -2026,7 +2121,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Exports the whole session as an AES-256-GCM sealed blob under a caller-supplied wrap key
@@ -2088,7 +2183,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Restores a session from a blob produced by [`cn_pq_session_export_sealed`] (§7).
@@ -2141,7 +2236,7 @@ pub mod pq {
             })();
             result.unwrap_or_else(|code| code)
         })
-        .unwrap_or_else(|_| Error::FfiParametroInvalido.to_ffi_code())
+        .unwrap_or_else(|_| Error::Panico.to_ffi_code())
     }
 
     /// Releases a session handle, zeroizing the root key, both chain keys, the ratchet secret and

@@ -30,6 +30,11 @@ public final class CryptoNuggetBridge {
     public static final int CN_ERR_IO = -31;
     /** Tope de mensajes por clave alcanzado: hay que reconstruir el canal con una semilla nueva. */
     public static final int CN_ERR_MESSAGE_LIMIT = -32;
+    /**
+     * Se atrapó un pánico en la frontera FFI. Es un fallo del crate, no del llamador: no reintentes
+     * con los mismos argumentos, reportalo.
+     */
+    public static final int CN_ERR_PANIC = -33;
 
     /**
      * Metadatos extraídos de la cabecera Wire v3 sin necesidad de descifrar el paquete.

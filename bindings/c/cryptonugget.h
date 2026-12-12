@@ -34,6 +34,7 @@ typedef struct CnMeshHandle CnMeshHandle;
 #define CN_ERR_FFI_INVALID_PARAM     -16
 #define CN_ERR_IO                    -31
 #define CN_ERR_MESSAGE_LIMIT         -32  /* per-key message ceiling reached: open a new channel */
+#define CN_ERR_PANIC                 -33  /* a panic was caught at the FFI boundary: a crate bug, not a caller bug */
 
 /* Post-quantum Double Ratchet only (cn_pq_*, -17..-30). A pq failure with no
  * equivalent above gets its own code; cn_pq_error_name() names every one. */
