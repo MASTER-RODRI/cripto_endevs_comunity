@@ -143,3 +143,35 @@ against itself.
 | Types | `npx tsc --noEmit` | clean |
 | C# binding | `dotnet run --project CryptoNuggetTest.csproj` | 8 checks pass |
 | Vectors unchanged | `cargo run --features test-vectors --example vectors -- --check` | current |
+
+**L6** — independent verification round (T7), and the six defects it found.
+
+The verifier reproduced every claim rather than reading it: it copied the tree to a scratch directory,
+ran the three feature configurations, confirmed `nm` counts on both a default and a
+`--no-default-features` build (26 pq symbols vs 0), proved the conformance suite is **not vacuous** by
+flipping one hex character in `g1` and deleting the `g4` group, executed the `docs/USAGE.md` §8
+TypeScript snippet verbatim, parsed `ci.yml`, and re-ran the C# harness under a `global.json` pinning
+SDK 8.0.428.
+
+| ID | Severity | Defect | Resolution |
+| --- | --- | --- | --- |
+| D1 | blocker | `PqPreKeyBundle.create` forwarded `oneTimePreKey.publicKey` unchecked; `cn_pq_prekey_bundle_new` copies 32 bytes unconditionally (`src/ffi.rs:1597` → `array_from_raw::<X25519_KEY_BYTES>`) | length check added; `pq.fixed-size-inputs.test.ts` |
+| D2 | blocker | `PqSession.accept` forwarded `signedPreKeySecret` unchecked; `src/ffi.rs:2070` reads 32 bytes | length check added; same suite |
+| D3 | medium | `SECURITY.md` claimed the C ABI returns "exactly one secret", but `cn_generate_master_seed` returns the 32-byte master seed | claim scoped to `cn_pq_*`, with the symmetric seed named explicitly |
+| D4 | medium | README/CHANGELOG/USAGE said the conformance suite asserts byte equality for "the responder side of the handshake and all nine refusals"; `g2` and `g5` assert lengths and codes, not bytes | wording split: byte equality for `g1`, acceptance for `g2`, ABI codes for `g5` |
+| D5 | advisory | `tsconfig.json` omitted `pq.roundtrip.test.ts`, so CI's `tsc` could not fail on it | both missing files added |
+| D6 | advisory | `docs/USAGE.md` claimed every C# failure throws `CryptoNuggetException`, contradicting `ArgumentException` for a 31-byte seed | distinction stated and attributed to the harness |
+
+**Why D1/D2 matter more than their size.** `array_from_raw` copies a constant width from a pointer it
+cannot measure. A 1-byte one-time prekey therefore produced a **1385-byte bundle whose key field was one
+supplied byte plus 31 bytes of heap residue**, signed, and handed to any peer that fetched the bundle:
+memory disclosure through a value that looks like a key. A 0-byte key silently produced a 1349-byte
+bundle that dropped the requested id and reported success. `PqSession.accept` with a 5-byte secret read
+27 bytes past the caller's array and surfaced as `-4 AUTH_FAILED`.
+
+Every other fixed-size input already checked its own length (`fromSeed` 128, `insert` 32,
+`exportSealed`/`importSealed` 32, the bundle's signed prekey 32). These two were the exceptions, which
+is exactly the gap a happy-path suite cannot see: correct usage never notices a missing guard.
+
+Observed RED before the fix (2 failures), GREEN after (2 passes), full suite 27/27, `tsc` clean with
+all five binding files now in `include`.

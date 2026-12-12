@@ -34,8 +34,12 @@ still exported, so a caller can bind them by hand)
   PQXDH, both ratchet directions and sealed state. It is not "covered": it is checked against the
   bytes this crate publishes. `pq.conformance.test.ts` replays vector groups `g1`, `g2` and `g5` from
   `tests/vectors/ratchet_v4.json` — the same file the Rust suite pins and the `vectors` CI job refuses
-  to let drift — and asserts byte equality for identities, fingerprints, bundles, the responder side of
-  the handshake, and all nine documented refusals. `pq.roundtrip.test.ts` drives what no vector can:
+  to let drift. It asserts **byte equality** for the `g1` outputs (identities, fingerprints, the
+  signed-prekey signature and both bundle shapes), acceptance of both published `g2` initial messages
+  by the responder, and the **ABI code** of all nine `g5` refusals. Two of the three are not byte
+  comparisons and this file does not claim they are: `g2` pins that the published message is accepted
+  and that the resulting session is live, `g5` pins which code each malformed input produces.
+  `pq.roundtrip.test.ts` drives what no vector can:
   the initiator side, both directions of the ratchet, empty payloads, AAD, sealed-state restore and the
   rollback floor.
 - **Java and C#** give you a working authenticated channel: generate a seed, create a node, seal and

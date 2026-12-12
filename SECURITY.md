@@ -152,10 +152,14 @@ memory-safety bug there would sit outside any hybrid-composition argument. See �
 
 ## Key Material Across the FFI Boundary
 
-The C ABI returns exactly **one secret**: `cn_pq_identity_seed()`, the 128-byte identity seed,
-exported because an application cannot persist or migrate an identity without it — anyone holding
-those bytes *is* that identity. Everything else the boundary returns is a public key, a fingerprint, a
-signature, or sealed state, which is ciphertext.
+Within the post-quantum surface, the C ABI returns exactly **one secret**: `cn_pq_identity_seed()`,
+the 128-byte identity seed, exported because an application cannot persist or migrate an identity
+without it — anyone holding those bytes *is* that identity. Everything else `cn_pq_*` returns is a
+public key, a fingerprint, a signature, or sealed state, which is ciphertext.
+
+The symmetric surface has one secret of its own: `cn_generate_master_seed()` returns 32 bytes from the
+OS CSPRNG, and every `ChronoMeshNode` key descends from it. The limits below apply to it exactly as
+they do to the identity seed, which is why this section names both rather than claiming one.
 
 Zeroization is a guarantee **inside** the crate. `zeroize` wipes the root key, both chain keys, the
 ratchet secret and every cached skipped key when a `CnPqSession` is dropped, and the same holds for

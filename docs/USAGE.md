@@ -416,8 +416,9 @@ const reply = bobSession.seal(encoder.encode("hi back"), null);
 console.log(decoder.decode(aliceSession.open(reply, null))); // hi back
 ```
 
-`pq.conformance.test.ts` checks this wrapper against `tests/vectors/ratchet_v4.json` — the published
-vectors, byte for byte — and `pq.roundtrip.test.ts` drives the parts no vector can pin. Every handle is
+`pq.conformance.test.ts` checks this wrapper against `tests/vectors/ratchet_v4.json` — byte for byte
+where a vector pins bytes (`g1`), and by ABI code where it pins a refusal (`g5`) — and
+`pq.roundtrip.test.ts` drives the parts no vector can pin. Every handle is
 freed once with `free()` or `using`; a second `free()` is a no-op rather than a double free.
 
 Test and type-check it:
@@ -476,7 +477,9 @@ byte[] packet = alice.SealRealtime(Encoding.UTF8.GetBytes("hello"), [], nowMs: 1
 string opened = Encoding.UTF8.GetString(bob.OpenRealtime(packet, [], nowMs: 1_000));
 ```
 
-Every failure throws `CryptoNuggetException` carrying `ErrorCode`. `SaveStateAtomicallyToDisk` and
+Every **native** failure throws `CryptoNuggetException` carrying `ErrorCode`; an argument the wrapper
+can reject before the call — a seed that is not 32 bytes — throws `ArgumentException` instead, and
+`bindings/csharp/CryptoNuggetTest.cs` pins that difference. `SaveStateAtomicallyToDisk` and
 `RestoreStateFromDisk` write the dual-slot checkpoint with `FileOptions.WriteThrough`, which is what
 makes it survive an abrupt power loss rather than merely a clean exit.
 

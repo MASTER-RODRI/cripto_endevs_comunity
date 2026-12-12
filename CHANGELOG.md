@@ -15,8 +15,8 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   prekey bundles, PQXDH, both ratchet directions and sealed session state — with typed classes, a
   documented ownership model and a `PqErrorCode` table for the `-17..-30` code space. Two new suites
   make that a verification rather than a promise: `pq.conformance.test.ts` replays vector groups `g1`,
-  `g2` and `g5` from `tests/vectors/ratchet_v4.json` and asserts byte equality for identities,
-  fingerprints, bundles, the responder side of the handshake and all nine documented refusals;
+  `g2` and `g5` from `tests/vectors/ratchet_v4.json` — byte equality for the `g1` outputs, acceptance
+  of both published `g2` messages by the responder, and the ABI code of all nine `g5` refusals;
   `pq.roundtrip.test.ts` pins what no vector can — the initiator side (unpinnable, because
   `cn_pq_initial_message` draws its ephemeral key and ML-KEM seed from the OS), both ratchet
   directions, empty payloads, AAD, sealed-state restore and the `-28` rollback floor. Before this,
