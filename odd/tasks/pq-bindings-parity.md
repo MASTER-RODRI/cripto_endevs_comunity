@@ -50,11 +50,29 @@ requirements; they are conditions under which a claim is allowed to be made.
 
 | ID | Task | Spec | Route | Commit |
 | --- | --- | --- | --- | --- |
-| T1 | TypeScript PQ: identity, prekey store, bundle, fingerprint | S3.2 | inline | — |
-| T2 | TypeScript PQ: `accept_initial`, session `seal`/`open`, sealed state | S3.2 | inline | — |
-| T3 | TypeScript conformance test: replay `g1`/`g2` deterministic vectors + entropy round-trip | S3.2, C2 | inline | — |
-| T4 | `bindings-csharp` CI job, with the C# wrapper actually executed | S3.1 | inline | — |
-| T5 | Docs: coverage matrix, `docs/USAGE.md` §8, `SECURITY.md` zeroization boundary, CHANGELOG | S3, C1, C5 | inline | — |
+| T1 | TypeScript PQ: identity, prekey store, bundle, fingerprint | S3.2 | inline | `e2e49e9` |
+| T2 | TypeScript PQ: `accept_initial`, session `seal`/`open`, sealed state | S3.2 | inline | `e2e49e9` (module), `6a9937f` (proof) |
+| T3 | TypeScript conformance test: replay `g1`/`g2`/`g5` vectors + entropy round-trip | S3.2, C2 | inline | `a7e3c2d`, `6a9937f` |
+| T4 | `bindings-csharp` CI job, with the C# wrapper actually executed | S3.1 | inline | `23209eb` |
+| T5 | Docs: coverage matrix, `docs/USAGE.md` §8, `SECURITY.md` boundary, CHANGELOG, header code | S3, C1, C5 | inline | `29a6712` |
+
+### Slice boundary
+
+Five commits on `demo`, none mixing documentation with behaviour:
+
+| Commit | Authored lines | What a reviewer reads |
+| --- | --- | --- |
+| `e2e49e9` | ~860 | `pq.ts` — the whole PQ binding surface |
+| `a7e3c2d` | ~520 | the vector replay, the only claim of byte-level parity |
+| `6a9937f` | ~310 | the functional round trip the vectors cannot reach |
+| `23209eb` | ~370 | the C# harness, its project, the CI job |
+| `29a6712` | ~180 | the four documents and one header comment |
+
+`e2e49e9` is deliberately one unit above the ~400-line guidance: it is a single
+new module whose parts share the loader, the handle wrappers and the error table,
+and splitting it would have produced partial file states in git rather than a
+smaller thing to review. The test commits are separate precisely so the binding
+can be reviewed without being asked to trust its own tests.
 
 Explicitly **not done**, with the reason (precedent: commits `2c97463`):
 
