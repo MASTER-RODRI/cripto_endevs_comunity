@@ -44,11 +44,13 @@ any format change requires a version bump and a migration entry.
 | T4 | S5 | delegated (gentle-ai-worker) | done | `01596f0` |
 | T5 | S3 (fuzz corpus) | inline | done | `e89c1fe` |
 | T6 | replay: hard message cap per key | delegated (gentle-ai-worker) | done | `a62eac9` |
-| T7 | envelope: no replay defence at all | pending | — | — |
-| T8 | `accept_initial`: no attempt budget / OPK rate limit | pending | — | — |
-| T9 | FFI: panic collapses into `-16`, `cn_mesh_new` returns bare NULL | pending | — | — |
+| T7 | envelope: no replay defence at all | done — `SeenPackets` + `open_once` | `2c5f121` |
+| T8 | `accept_initial`: no attempt budget / OPK rate limit | done — `one_time_prekey_id()` closes the real gap | `2c5f121` |
+| T9 | FFI: panic collapses into `-16`, `cn_mesh_new` returns bare NULL | done — `Error::Panico` `-33`, `cn_mesh_new_ex` | `389b4d1` |
 | T10 | bindings: `Io = -17` drift, Java/TS have no native glue | drift fixed and `.class` removed; `-32` added; native glue still absent | `40dae3b`, `a62eac9` |
-| T11 | close the verifier findings on S1, S2/S4, S4 and S6 | inline (the delegated worker failed with no edits) | pending-commit |
+| T11 | close the verifier findings on S1, S2/S4, S4 and S6 | inline (the delegated worker failed with no edits) | `4e10d9f` |
+| T12 | close verify round 2, including the CI break | inline | `39a8589`, `37cd56a` |
+| T13 | close T7, T8 and T9 | inline | `389b4d1`, `2c5f121` |
 
 ### Slice boundary
 
@@ -206,3 +208,26 @@ same mutants, so the new pin is load-bearing and the old one never was); the S1 
 crate (`E0599` by default, compiles with the feature, implication works); the ceiling clamp at
 `u64::MAX`, `2^30+1`, `2^30+2`, `2^30`, `1` and `0`; and the rewritten `from_bytes` predicate against
 the old one over **20,165 differential inputs with 0 mismatches**.
+
+**L14** (T13, the last three findings) — T7, T8 and T9 closed additively, without changing either
+mode's contract.
+
+- **T7** was closed with `SeenPackets` rather than by adding state to `StatelessEnvelope`. The mode
+  cannot refuse a replay *by design* — that is the property that makes it survive crashes and
+  session-less microservices — so the honest fix is to ship the piece the docs kept telling callers
+  to write themselves, bounded and opt-in. The guard records a nonce only after authentication, so a
+  forgery cannot occupy the real packet's slot.
+- **T8's real gap was narrower than the finding claimed.** `accept_initial` takes the one-time
+  prekey by reference, so it *cannot* burn one: consumption is the caller's job. What was missing is
+  the affordance to know *which* id to delete, without re-parsing the initial message — and that is
+  precisely what pushed integrators into deleting before verification. `one_time_prekey_id()` closes
+  it; no rate limiter was added, because a stateless function cannot hold a budget and inventing one
+  would have been ceremony.
+- **T9** separated a caught panic (`-33`, `Error::Panico`) from a caller error (`-16`), present on
+  all five binding surfaces, and added `cn_mesh_new_ex` because `cn_mesh_new`'s lone `NULL` was the
+  last place a caller could not tell its own mistake from a crate bug.
+- Deliberately **not** done: making `CnMeshHandle` `!Sync` with `PhantomData<Cell<()>>`. The real
+  consumers are C, C#, Java and TypeScript, none of which see a Rust type, so the bound would
+  protect only this crate's own callers while breaking `UnwindSafe` in all nine `catch_unwind` sites
+  and forcing `AssertUnwindSafe` everywhere. Considered, attempted, reverted, reasoning recorded on
+  the struct.
