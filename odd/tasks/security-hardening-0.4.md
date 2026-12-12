@@ -173,3 +173,36 @@ name a full commit SHA with the tag in a trailing comment, so an action upgrade 
 instead of an invisible one. Every checkout also sets `persist-credentials: false`: by default
 `actions/checkout` writes the job's `GITHUB_TOKEN` into `.git/config` for the rest of the job, where
 any build script, proc macro or test can read it. No job here pushes, so none needs it on disk.
+
+**L13** (independent verification round 2, T12) — a second verify round, scoped to the delta
+`57aae02..52cea38`, found one defect this branch introduced and several claims that were still false.
+
+- **The workflow break was mine.** `dtolnay/rust-toolchain` selects the toolchain from the `@rev` it
+  is invoked through, so pinning all nine steps to a SHA in `52cea38` removed the only thing it read.
+  All nine now pass `with: toolchain: <tag>`, merged into the existing `with:` block where one
+  existed. Confirmed against the action's own README, which states the default is to match `@rev` and
+  that the `toolchain` input is the override — and which also warns that a pinned SHA must live in
+  `master`'s history or it is eventually garbage-collected.
+- **`export_for_transfer` was still documented as "deprecated, a warning not a hard error".** False
+  since `4e10d9f`; a default build fails `E0599`. Fixed in `MIGRATION` §9.1, `docs/USAGE.md` and
+  `docs/ATTACK-CASES.md`.
+- **The counter sentence was wrong a second time, differently.** Round 1 fixed "refuses to wrap" but
+  then claimed no tuple is re-emitted. Also false: after the guard returns at `seq == u64::MAX` the
+  counter is already `0`, so the next seal emits `sequence == 0` in the same epoch. What keeps it
+  harmless is that key and nonce bind `timestamp_ms` and the receiver's per-`(node_id, epoch)` window
+  rejects the old sequence. The entry now states that instead of a guarantee the code does not give.
+- **`pr14`'s header had never been rewritten** despite the T11 note claiming it; `git diff` showed
+  the file unchanged. Rewritten now, and it says its assertions pass identically with `!=`.
+- **`pr15`'s "genuine RED" was overstated**: the observed RED is a compile failure (`E0432`), because
+  `MAX_MESSAGES_PER_KEY` was not exported at that commit. The header now says that.
+- **The C# binding was a fifth surface still carrying `Io = -17`**, the same collision with
+  `CN_ERR_PQ_NO_SENDING_CHAIN` already fixed in TypeScript and Java, and it lacked `-32`. Both
+  corrected; all five surfaces now agree.
+- Broken `path:line` citations shifted by T11's insertions were recomputed.
+
+What round 2 verified as sound: the `pr15` mutation probes (reverting a site to `!=`, respelling the
+seed check, and factoring the comparison into a helper all turn the tests red; `pr14` passes on the
+same mutants, so the new pin is load-bearing and the old one never was); the S1 gate from outside the
+crate (`E0599` by default, compiles with the feature, implication works); the ceiling clamp at
+`u64::MAX`, `2^30+1`, `2^30+2`, `2^30`, `1` and `0`; and the rewritten `from_bytes` predicate against
+the old one over **20,165 differential inputs with 0 mismatches**.
