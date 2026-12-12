@@ -8,6 +8,25 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 
 ## [Unreleased]
 
+### Added
+
+- **`SeenPackets`, a bounded replay guard for `StatelessEnvelope`.** The envelope mode is stateless
+  by design and therefore cannot refuse a replay on its own: resending a packet yields the same
+  plaintext because there is no state to remember it. The crate only warned about this. `SeenPackets`
+  is the missing piece — opt-in, capacity-bounded, and it records a nonce **after** authentication so
+  a forged packet cannot occupy the real one's slot. An evicted nonce is out of the window by
+  design, which the type's docs state instead of implying a guarantee it does not give.
+- **`AcceptedInitial::one_time_prekey_id()`.** `accept_initial` takes the one-time prekey by
+  reference and so cannot burn one, but a caller had no way to learn *which* id the message consumed
+  without re-parsing the initial message. That gap pushed integrators into deleting the prekey before
+  the handshake was verified, where a forged message burns a real prekey per attempt — the OPK
+  exhaustion `docs/PROTOCOL.md` §9 warns about. The accessor makes "delete only after `Ok`" possible.
+- **`Error::Panico` (`-33`) and `cn_mesh_new_ex`.** A panic caught at the FFI boundary used to be
+  reported as `Error::FfiParametroInvalido` (`-16`), the same code as a null pointer, so a C, C#,
+  Java or TypeScript caller could not tell its own mistake from a crate bug and would retry a panic.
+  It now has its own code, present on all five binding surfaces. `cn_mesh_new` had the same collapse
+  in its lone `NULL` return, so `cn_mesh_new_ex` reports `0` or a negative code instead.
+
 ### Changed
 
 - **`MasterSeed::export_transfer_token()` replaces `export_for_transfer()`, which is now

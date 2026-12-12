@@ -40,7 +40,7 @@ mod seed;
 
 pub use crate::error::Error;
 pub use crate::modes::chrono::ChronoMeshNode;
-pub use crate::modes::envelope::StatelessEnvelope;
+pub use crate::modes::envelope::{SeenPackets, StatelessEnvelope};
 pub use crate::modes::ordered::{CryptoNugget, Role};
 pub use crate::modes::replay::{MAX_MESSAGES_PER_KEY, ReplayWindowChannel};
 pub use crate::modes::{Builder, Mode};

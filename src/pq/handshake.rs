@@ -485,9 +485,25 @@ impl core::fmt::Debug for SessionSecrets {
 pub struct AcceptedInitial {
     session: SessionSecrets,
     initiator: IdentityPublic,
+    /// El `opk_id` del prekey de un solo uso que el mensaje inicial consumió, si traía uno.
+    one_time_prekey_id: Option<u32>,
 }
 
 impl AcceptedInitial {
+    /// Identificador del prekey de un solo uso que este mensaje consumió, si usó uno.
+    ///
+    /// Existe porque el llamador necesita borrar **exactamente ese** prekey de su almacén, y solo
+    /// después de que esta función devolvió `Ok`. Antes de esta variante el único camino era volver
+    /// a parsear el mensaje inicial para leer el `opk_id`, lo que empujaba al integrador a borrar el
+    /// prekey *antes* de verificar el handshake — y un mensaje forjado entonces quemaba un prekey
+    /// real por intento, que es el agotamiento de OPKs que `docs/PROTOCOL.md` §9 advierte.
+    ///
+    /// Regla de uso: si esto devuelve `Some(id)`, borrá `id` ahora. Si devuelve `None`, el mensaje
+    /// usó la última signed prekey y no hay nada que borrar. Nunca borres antes del `Ok`.
+    pub fn one_time_prekey_id(&self) -> Option<u32> {
+        self.one_time_prekey_id
+    }
+
     /// Session secrets of §5.3, equal to the initiator's.
     pub fn session(&self) -> &SessionSecrets {
         &self.session
@@ -723,6 +739,7 @@ pub fn accept_initial(
             root_key: *sk,
             initial_ratchet_public: signed_prekey_dh.public_bytes(),
         },
+        one_time_prekey_id: message.opk_id,
         initiator: IdentityPublic {
             dh: message.a_ik_dh,
             kem: message.a_ik_kem,
