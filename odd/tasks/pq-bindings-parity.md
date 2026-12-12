@@ -203,6 +203,35 @@ That is documented in `bindings/README.md` rather than discovered by a user at l
 
 | ID | Task | Spec | Commit |
 | --- | --- | --- | --- |
-| T6 | Go binding: errors, sizes, symmetric `MeshNode`, PQ identity/store/bundle/session | S4 | — |
-| T7 | Go tests: symmetric round trip, PQ round trip, published-vector conformance | S4, C2 | — |
-| T8 | `bindings-go` CI job + matrix/USAGE/CHANGELOG | S4, C1, C5 | — |
+| T6 | Go binding: errors, sizes, symmetric `MeshNode`, PQ identity/store/bundle/session | S4 | `466dd78` |
+| T7 | Go tests: symmetric round trip, PQ round trip, published-vector conformance | S4, C2 | `eb46e43` |
+| T8 | `bindings-go` CI job + matrix/USAGE/SECURITY/CHANGELOG | S4, C1, C5 | `c7b7651` |
+
+The matrix correction that preceded this (Go and Python listed for what they were) is `9002b5d`.
+
+**L8** — the Go binding (T6-T8), and three things it taught.
+
+**Static linking is the right contract for Go, and it needed one non-obvious step.** `Cargo.toml` builds
+`rlib`, `cdylib` and `staticlib`, so `libcripto_endevs_comunity.a` exists next to the `.so`. A cgo
+directive of the form `-L<dir> -lcripto_endevs_comunity` **links the shared object anyway** — the linker
+prefers `.so` over `.a` — which produced a binary that failed at runtime with "cannot open shared object
+file". Passing the archive path itself (`${SRCDIR}/../../target/release/libcripto_endevs_comunity.a`)
+forces the static link, and the result runs with no reference to the crate's `.so`. Verified with `ldd`:
+only `libc` and `libgcc_s` remain dynamic.
+
+**A lens finding that the compiler disproved.** The analyzer reported `C.CN_PQ_IDENTITY_SEED_BYTES` and a
+dozen siblings as `undefined`; `go build ./...` and `go vet ./...` both exit 0, because cgo does expose
+simple integer `#define`s and the analyzer does not expand macros. The sizes are now asserted
+**behaviourally** — the packet overhead, the 1385-byte bundle, the 2458-byte initial message, the sealed
+blob bounds, the 128-byte seed — which is a stronger guarantee than a table comparing the Go constants
+with the C macros, since it proves the buffer was big enough rather than that two copies agree.
+
+**Fixed-width inputs were refused in advance.** The D1/D2 defect found in the TypeScript wrapper (an
+unchecked 32-byte read) was not reproduced here: `requireLength` guards the identity seed, the signed
+prekey secret in both entry points, the one-time prekey public, the store's imported secret and the wrap
+key, and `TestPQRefusesShortFixedWidthInputs` pins six wrong lengths against three of them.
+
+**Verification observed** — `gofmt -l` empty, `go vet ./...` clean, `go test -count=1 ./...` **20/20**
+(11 functional, 6 conformance, 3 shared), against the real archive. Rust: 28 targets green across the
+three feature configurations. TypeScript: 27/27 unchanged. The new `bindings-go` job is the only thing
+that has not run yet, because a workflow job cannot be executed locally.
