@@ -175,3 +175,34 @@ is exactly the gap a happy-path suite cannot see: correct usage never notices a 
 
 Observed RED before the fix (2 failures), GREEN after (2 passes), full suite 27/27, `tsc` clean with
 all five binding files now in `include`.
+
+**L7** — requirement change: Go was missing from the language list.
+
+> "ok dentro de la lista de lenguajes falta go"
+
+> Selected scope: "Go con paridad completa: simétrico + pq"
+
+**S4** — Go, at full parity
+> "ok dentro de la lista de lenguajes falta go"
+
+> "Go con paridad completa: simétrico + pq"
+
+The matrix listed five languages while the C header's first line advertised seven; Go and Python
+appeared in neither. `L8` records the documentation correction for both, and this adds Go as a real
+binding: `cgo` over `bindings/c/cryptonugget.h`, both halves, with a harness CI executes.
+
+**Why the shape differs from the other bindings.** The crate builds a `staticlib`, so Go links
+`libscripto_endevs_comunity.a` at build time and produces a fully static binary with **no runtime
+library resolution at all** — no `LD_LIBRARY_PATH`, no dlopen, no search order. That satisfies C4 more
+strongly than `CRYPTONUGGET_LIBRARY` does, because the only way to reach a different library is to
+change what the build links.
+
+**Constraint worth stating.** The Go package covers both halves, so it requires a **default-features**
+build: `--no-default-features` exports none of the 26 `cn_pq_*` symbols and the package would not link.
+That is documented in `bindings/README.md` rather than discovered by a user at link time.
+
+| ID | Task | Spec | Commit |
+| --- | --- | --- | --- |
+| T6 | Go binding: errors, sizes, symmetric `MeshNode`, PQ identity/store/bundle/session | S4 | — |
+| T7 | Go tests: symmetric round trip, PQ round trip, published-vector conformance | S4, C2 | — |
+| T8 | `bindings-go` CI job + matrix/USAGE/CHANGELOG | S4, C1, C5 | — |
