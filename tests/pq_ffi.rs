@@ -1489,10 +1489,22 @@ fn a_one_time_prekey_is_consumed_exactly_once() {
 }
 
 #[test]
-fn the_one_time_prekey_trade_off_costs_availability_never_confidentiality() {
-    // Part 1 — the trade-off recorded in the feature log (E37) is behaviour, not prose: the
-    // store is consulted before §5.2's confirmation is authenticated, so a message that names
-    // an unconsumed one-time prekey spends it even when authentication then fails.
+fn a_forged_message_does_not_spend_a_one_time_prekey() {
+    // Part 1 — this reverses a decision that used to be pinned here (feature log E37). The old
+    // behaviour consulted the store before §5.2's confirmation was authenticated, so a message
+    // that named an unconsumed one-time prekey spent it even when authentication then failed.
+    // The stated reasoning was that the damage was availability only.
+    //
+    // That premise does not hold. An attacker who can send bytes can drain a responder's whole
+    // stock of one-time prekeys and push every later handshake onto the signed-prekey-only shape,
+    // which loses one-time post-quantum forward secrecy for the first message — the
+    // harvest-now-decrypt-later exposure this crate exists to reduce. That is a confidentiality
+    // loss reached by an availability attack, and it costs the attacker one `-4` per attempt.
+    //
+    // So the store is peeked to verify and consumed only on success. The cost of the reversal is
+    // honest and recorded: a forged message now does full handshake work without spending
+    // anything, so the caller must apply its own attempt budget. A consumed prekey used to be a
+    // crude rate limiter; it was a bad one, because it let an outsider strip forward secrecy.
     let store = store_new();
     let responder = identity_from_seed(&seed(0x40));
     let initiator = identity_from_seed(&seed(0x10));
@@ -1522,25 +1534,28 @@ fn the_one_time_prekey_trade_off_costs_availability_never_confidentiality() {
     );
     assert!(out.is_null(), "a rejected handshake yields no session");
 
-    // …and the prekey that message named is gone, because the store was consulted first. This
-    // is the whole point: the forgery was refused and still cost one prekey.
+    // …and the prekey that message named is still servable, because a forgery must cost nothing.
+    let (rc, still) = store_public_key(&store, opk_id);
+    assert_eq!(
+        rc, X25519_LEN as i32,
+        "a forged message must not spend the prekey it named"
+    );
+    assert_eq!(still, opk_public, "the key is untouched, not just present");
+
+    // The genuine message still uses that prekey, and acceptance is what spends it.
+    let _b = accepted_session(&responder, SPK_ID, &SPK_PRIVATE, Some(&store), &message);
     let (rc, _) = store_public_key(&store, opk_id);
     assert_eq!(
         rc, CN_PQ_ERR_PREKEY_NOT_FOUND,
-        "the forged message spent the prekey before it was refused"
+        "acceptance is what spends the prekey"
     );
-    let (rc, out) = accept_initial(&responder, SPK_ID, &SPK_PRIVATE, Some(&store), &message);
-    assert_eq!(
-        rc, CN_PQ_ERR_PREKEY_ALREADY_USED,
-        "the genuine message can no longer use the spent prekey"
-    );
-    assert!(out.is_null());
     drop(a);
 
-    // Part 2 — the damage stays availability, because the handshake shape a responder serves
-    // once its one-time prekeys are gone is first class (§3.1, §5): no one-time prekey in the
-    // bundle, no store at all, and a session that still carries messages both ways. Only the
-    // one-time forward secrecy is lost.
+    // Part 2 — a responder whose one-time prekeys really are gone (legitimate exhaustion, not a
+    // drain) still serves a first-class handshake: no one-time prekey in the bundle, no store at
+    // all, and a session that carries messages both ways. Only the one-time forward secrecy is
+    // lost. This part is unchanged by the reversal above; it is what makes the drain a degradation
+    // rather than an outage.
     let fresh_bundle = bundle_new(&responder, SPK_ID, &SPK_PRIVATE, None);
     assert_eq!(
         bundle_bytes(&fresh_bundle).len(),
@@ -1705,7 +1720,13 @@ fn every_documented_code_has_its_own_name() {
     let total = names.len();
     names.dedup();
     assert_eq!(names.len(), total, "two codes share a name");
-    assert_eq!(error_name(-31), "CN_ERR_UNKNOWN");
+    // `-31..-34` used to answer "unknown" while this file's own doc claimed every returnable code
+    // had a name. A caller that logs names saw "CN_ERR_UNKNOWN" for a panic.
+    assert_eq!(error_name(-31), "CN_ERR_IO");
+    assert_eq!(error_name(-32), "CN_ERR_MESSAGE_LIMIT");
+    assert_eq!(error_name(-33), "CN_ERR_PANIC");
+    assert_eq!(error_name(-34), "CN_ERR_CONCURRENT_USE");
+    assert_eq!(error_name(-35), "CN_ERR_UNKNOWN");
     assert_eq!(error_name(-99), "CN_ERR_UNKNOWN");
     assert_eq!(error_name(i32::MIN), "CN_ERR_UNKNOWN");
 }

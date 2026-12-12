@@ -45,12 +45,14 @@ any format change requires a version bump and a migration entry.
 | T5 | S3 (fuzz corpus) | inline | done | `e89c1fe` |
 | T6 | replay: hard message cap per key | delegated (gentle-ai-worker) | done | `a62eac9` |
 | T7 | envelope: no replay defence at all | done — `SeenPackets` + `open_once` | `2c5f121` |
-| T8 | `accept_initial`: no attempt budget / OPK rate limit | done — `one_time_prekey_id()` closes the real gap | `2c5f121` |
+| T8 | `accept_initial`: no attempt budget / OPK rate limit | done — `one_time_prekey_id()` for Rust, `peek`-then-`take` for the FFI | `2c5f121`, `pending` |
 | T9 | FFI: panic collapses into `-16`, `cn_mesh_new` returns bare NULL | done — `Error::Panico` `-33`, `cn_mesh_new_ex` | `389b4d1` |
 | T10 | bindings: `Io = -17` drift, Java/TS have no native glue | drift fixed and `.class` removed; `-32` added; native glue still absent | `40dae3b`, `a62eac9` |
 | T11 | close the verifier findings on S1, S2/S4, S4 and S6 | inline (the delegated worker failed with no edits) | `4e10d9f` |
 | T12 | close verify round 2, including the CI break | inline | `39a8589`, `37cd56a` |
 | T13 | close T7, T8 and T9 | inline | `389b4d1`, `2c5f121` |
+| T14 | enforce the handle's shared/exclusive contract at runtime | inline | `1ac50f6` |
+| T15 | close verify round 3: header declaration, OPK drain, error names, capacity bound | inline | pending |
 
 ### Slice boundary
 
@@ -251,3 +253,32 @@ proposed in its place — a plain "in use" flag — was **wrong**, which reading
 not regress, and the one a naive mutex would have broken), overlapping exclusive calls yield only
 success or `-34` and leave the handle usable afterwards (proving the writer flag is released on every
 path, including refusals), and all five surfaces know `-34`.
+
+**L16** (T15, third verify round) — the third round found a blocker and a real vulnerability that this
+document had already declared closed. Both are corrections, not new findings:
+
+- **Blocker: `cn_mesh_new_ex` was exported and declared nowhere.** Present in `src/ffi.rs`, absent
+  from `bindings/c/cryptonugget.h` — so T9's second half was reachable from the Rust API and from
+  nothing else, while the CHANGELOG advertised it to C callers. Fixed with the prototype plus
+  `tests/pr19`'s header-completeness test, which walks every `pub unsafe extern "C" fn cn_*` in the
+  source and requires a declaration.
+- **The OPK exhaustion was still open on the FFI path, and L14 said it was closed.** L14 claimed
+  `one_time_prekey_id()` closed the gap that "pushed integrators into deleting before verification".
+  That was true only for Rust callers. `cn_pq_accept_initial` called `store.take(id)` **before**
+  running `accept_initial`, so a forged initial message consumed a real prekey (observed: forged →
+  `-4`, then `public_key(opk)` → `-25`, then the genuine message → `-26`). Anyone who could send
+  bytes could drain another party's one-time prekeys one attempt at a time, degrading forward
+  secrecy — precisely the §4.9 warning. Fixed by `OneTimePreKeyStore::peek` (a `pub(crate)` borrow,
+  deliberately not an ABI secret getter) with the `take` moved after acceptance.
+- **`cn_pq_error_name` returned `CN_ERR_UNKNOWN` for `-31..-34`** while its own doc claimed every
+  returnable code had a name. Table extended to 34 entries.
+- **`SeenPackets::new(usize::MAX)` aborted the caller's process** inside `with_capacity` instead of
+  returning `Err`. Now bounded by `MAX_SEEN_CAPACITY` (2^24).
+- **The `CnMeshHandle` doc still said the contract was unenforced prose** and pointed at the internal
+  `Mutex` as the protection. That sentence was written in `389b4d1` and was false then; `1ac50f6`
+  made the contract enforced, and the doc now says so.
+- Corrected the `docs/USAGE.md` envelope citation, which this branch had shifted itself.
+
+Lesson recorded because it repeated: a fix that closes a finding at one layer (the Rust API) says
+nothing about the layers that actually ship (the C ABI), and a document that declares a gap closed
+must name the layer it closes it at.

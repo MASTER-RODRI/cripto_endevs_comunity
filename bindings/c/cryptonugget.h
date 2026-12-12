@@ -66,6 +66,21 @@ CnMeshHandle* cn_mesh_new(
     uint64_t max_time_drift_ms
 );
 
+/* Same construction as cn_mesh_new, but reports *why* it failed instead of collapsing
+ * every cause into a bare NULL: 0 on success (handle written to *out_handle), or a negative
+ * code — CN_ERR_FFI_INVALID_PARAM for a bad pointer or length, CN_ERR_INVALID_SEED for a
+ * rejected seed, CN_ERR_PANIC for a caught panic. On error *out_handle is left NULL. */
+int32_t cn_mesh_new_ex(
+    const uint8_t* seed_ptr,
+    size_t seed_len,
+    const uint8_t* context_ptr,
+    size_t context_len,
+    uint32_t node_id,
+    uint64_t boot_epoch,
+    uint64_t max_time_drift_ms,
+    CnMeshHandle** out_handle
+);
+
 void cn_mesh_free(CnMeshHandle* handle);
 
 int32_t cn_mesh_seal_realtime(

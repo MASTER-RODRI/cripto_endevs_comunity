@@ -48,22 +48,25 @@ const WAL_FRAME_OVERHEAD: usize = 4 + 4 + 32 + 32;
 /// through [`cn_mesh_free`]. Callers must treat the value as an opaque pointer: its layout is not
 /// part of the ABI and may change without notice.
 ///
-/// # Moverse sí, compartirse no
+/// # Moverse sí, compartirse no — y eso ahora se hace cumplir
 ///
-/// La obligación era y sigue siendo prosa: "ninguna otra llamada en vuelo, en ningún hilo". Se
-/// evaluó hacerla cumplir por tipos con un `PhantomData<Cell<()>>` (`Send` pero no `Sync`) y se
-/// descartó a propósito, no por olvido:
+/// El contrato de esta ABI distingue cuatro entradas **compartidas** (`cn_mesh_seal_realtime`,
+/// `cn_mesh_open_realtime`, `cn_mesh_open_persisted`, `cn_mesh_get_integrity_sha256`) de tres
+/// **exclusivas** (`cn_mesh_seal_wal_frame`, `cn_mesh_export_dualslot_state`,
+/// `cn_mesh_import_dualslot_state`) y de `cn_mesh_free`. Las compartidas **sí** pueden correr en
+/// paralelo sobre un mismo handle; mezclar las dos clases, o liberar con una llamada en vuelo, no.
 ///
-/// - Los consumidores reales de este handle son C, C#, Java y TypeScript. Ninguno ve un tipo de
-///   Rust, así que un bound de `Send`/`Sync` no los alcanza: protegería solo a los llamadores Rust
-///   de esta misma capa, que son los que menos lo necesitan.
-/// - El marcador rompe `UnwindSafe`, así que cada uno de los `catch_unwind` de este archivo tendría
-///   que envolverse en `AssertUnwindSafe`, debilitando una garantía real para documentar otra que
-///   el público objetivo no puede leer.
+/// Hasta hace poco eso era solo prosa, y mezclarlas era una carrera de datos silenciosa. Hoy
+/// [`CnMeshHandle::enter`] lo hace cumplir en runtime con un estado lector-escritor que se adquiere
+/// **antes** de que el llamador forme la referencia, y una violación devuelve
+/// [`Error::UsoConcurrente`] (`-34`) en vez de corromper memoria.
 ///
-/// Lo que sí protege de verdad al llamador externo es el `Mutex` interno del tracker de recepción
-/// y el contrato escrito. Si en el futuro se publica una API segura para Rust sobre este handle,
-/// ahí el marcador pasa a tener sentido y hay que agregarlo.
+/// Se evaluó y se descartó hacerlo por tipos con un `PhantomData<Cell<()>>` (`Send` pero no `Sync`),
+/// no por olvido: los consumidores son C, C#, Java y TypeScript y ninguno ve un tipo de Rust, así
+/// que el bound no los alcanzaría — y además `!Sync` habría sido **falso**, porque las cuatro
+/// compartidas deben poder correr en paralelo y `Sync` es el modelo correcto del diseño. El
+/// marcador rompía además `UnwindSafe`, forzando `AssertUnwindSafe` en todos los `catch_unwind` de
+/// este archivo para documentar una garantía que el público objetivo no puede leer.
 pub struct CnMeshHandle {
     node: ChronoMeshNode,
     wrap_key: [u8; 32],
@@ -1192,9 +1195,9 @@ pub mod pq {
     // ------------------------------------------------------------------ error names
 
     /// Names of the ABI codes, indexed by `-code - 1`: `ERROR_NAMES[0]` names `-1` and
-    /// `ERROR_NAMES[29]` names `-30`. A table rather than a 30-arm `match`, so the mapping is
+    /// `ERROR_NAMES[33]` names `-34`. A table rather than a 34-arm `match`, so the mapping is
     /// data and the only branching is the two range checks in [`cn_pq_error_name`].
-    const ERROR_NAMES: [&CStr; 30] = [
+    const ERROR_NAMES: [&CStr; 34] = [
         c"CN_ERR_BASE64",
         c"CN_ERR_CORRUPT_PACKET",
         c"CN_ERR_UNSUPPORTED_VERSION",
@@ -1225,14 +1228,19 @@ pub mod pq {
         c"CN_ERR_PQ_STALE_STATE",
         c"CN_ERR_PQ_ENTROPY_UNAVAILABLE",
         c"CN_ERR_PQ_PUBLIC_KEY_MISMATCH",
+        c"CN_ERR_IO",
+        c"CN_ERR_MESSAGE_LIMIT",
+        c"CN_ERR_PANIC",
+        c"CN_ERR_CONCURRENT_USE",
     ];
 
     /// Returns the symbolic name of a `pq` ABI code as a NUL-terminated static string.
     ///
     /// Every code this surface can return has a name: `0` and any positive value (a byte count)
     /// answer `"CN_OK"`, `-1..-16` answer their `src/error.rs` names, `-17..-30` answer the
-    /// `CN_PQ_ERR_*` names declared above, and anything else answers `"CN_ERR_UNKNOWN"`. The
-    /// string is static and must not be freed or modified.
+    /// `CN_PQ_ERR_*` names declared above, `-31..-34` answer `CN_ERR_IO`, `CN_ERR_MESSAGE_LIMIT`,
+    /// `CN_ERR_PANIC` and `CN_ERR_CONCURRENT_USE`, and anything else answers `"CN_ERR_UNKNOWN"`.
+    /// The string is static and must not be freed or modified.
     ///
     /// This exists so a caller can log a real name instead of an integer, and so that the
     /// library — not a binding's hand-written table — decides what a code means. There is no
@@ -2072,26 +2080,42 @@ pub mod pq {
                 // needed at all.
                 let parsed =
                     crate::pq::InitialMessage::from_bytes(message).map_err(handshake_error_code)?;
-                let opk = match parsed.opk_id() {
-                    None => None,
+                // Verificar **antes** de gastar el prekey. El `take` corría primero, así que un
+                // mensaje inicial forjado quemaba un prekey real por intento y el mensaje legítimo
+                // siguiente fallaba con `-26`: el agotamiento de OPKs que `docs/PROTOCOL.md` §9
+                // advierte, alcanzable por cualquiera que pueda enviar bytes, con `-4` como único
+                // costo para el atacante. `peek` presta el secreto sin consumirlo y reporta los
+                // mismos errores que `take`.
+                let accepted = match parsed.opk_id() {
+                    None => accept_initial(
+                        &responder.identity,
+                        signed_prekey_id,
+                        &signed_prekey,
+                        None,
+                        message,
+                    ),
                     Some(id) => {
                         if one_time_prekeys.is_null() {
                             return Err(CN_PQ_ERR_PREKEY_NOT_FOUND);
                         }
                         let store = unsafe { &mut *one_time_prekeys };
-                        let key = store.store.take(id).map_err(identity_error_code)?;
-                        Some((id, key))
+                        let key = store.store.peek(id).map_err(identity_error_code)?;
+                        accept_initial(
+                            &responder.identity,
+                            signed_prekey_id,
+                            &signed_prekey,
+                            Some((id, key)),
+                            message,
+                        )
                     }
-                };
-
-                let accepted = accept_initial(
-                    &responder.identity,
-                    signed_prekey_id,
-                    &signed_prekey,
-                    opk.as_ref().map(|(id, key)| (*id, key)),
-                    message,
-                )
+                }
                 .map_err(handshake_error_code)?;
+
+                // Aceptado: ahora sí el prekey está gastado, y solo este.
+                if let Some(id) = parsed.opk_id() {
+                    let store = unsafe { &mut *one_time_prekeys };
+                    store.store.take(id).map_err(identity_error_code)?;
+                }
                 let session = SessionState::for_responder(accepted.session(), &signed_prekey)
                     .map_err(ratchet_error_code)?;
                 unsafe { write_handle(CnPqSession { session }, out_session) };

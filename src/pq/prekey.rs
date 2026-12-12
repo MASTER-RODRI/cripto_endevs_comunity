@@ -434,6 +434,21 @@ impl OneTimePreKeyStore {
         self.available.get(&id).map(X25519SecretKey::public_bytes)
     }
 
+    /// Toma prestado el secreto de un prekey disponible **sin consumirlo**.
+    ///
+    /// `pub(crate)` a propósito: **no** es un getter de secretos de la ABI. Existe para que el camino
+    /// FFI pueda verificar el handshake *antes* de gastar el prekey. Reporta los mismos errores que
+    /// [`Self::take`] (usado contra inexistente) para que el llamador no note la diferencia.
+    pub(crate) fn peek(&self, id: u32) -> Result<&X25519SecretKey, Error> {
+        if let Some(secret) = self.available.get(&id) {
+            return Ok(secret);
+        }
+        if self.consumed.contains(&id) {
+            return Err(Error::OneTimePreKeyAlreadyUsed(id));
+        }
+        Err(Error::OneTimePreKeyNotFound(id))
+    }
+
     /// Consumes a one-time prekey, exactly once per id.
     pub fn take(&mut self, id: u32) -> Result<X25519SecretKey, Error> {
         if let Some(secret) = self.available.remove(&id) {

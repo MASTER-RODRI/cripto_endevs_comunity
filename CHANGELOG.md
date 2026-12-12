@@ -21,6 +21,18 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
   without re-parsing the initial message. That gap pushed integrators into deleting the prekey before
   the handshake was verified, where a forged message burns a real prekey per attempt — the OPK
   exhaustion `docs/PROTOCOL.md` §9 warns about. The accessor makes "delete only after `Ok`" possible.
+- **`Error::UsoConcurrente` (`-34`): the handle's `&`/`&mut` contract is enforced at runtime.** The
+  ABI already split the entry points into four shared ones (`cn_mesh_seal_realtime`,
+  `cn_mesh_open_realtime`, `cn_mesh_open_persisted`, `cn_mesh_get_integrity_sha256`) and three
+  exclusive ones (`cn_mesh_seal_wal_frame`, `cn_mesh_export_dualslot_state`,
+  `cn_mesh_import_dualslot_state`) plus `cn_mesh_free`, and it documented that several shared calls
+  may run at once. Nothing enforced it: mixing the two classes was a silent data race and freeing
+  with a call in flight was a use-after-free. `CnMeshHandle` now carries a reader-writer state that
+  is acquired **before** the reference is formed, so the shared entry points still run concurrently
+  — that property is pinned by a four-thread test — and an incompatible access is refused with
+  `-34` instead of corrupting memory. `cn_mesh_free` refuses to free under contention and leaks the
+  handle deliberately: a leak is bounded and visible, a use-after-free in a library that holds keys
+  is neither. Present on all five binding surfaces.
 - **`Error::Panico` (`-33`) and `cn_mesh_new_ex`.** A panic caught at the FFI boundary used to be
   reported as `Error::FfiParametroInvalido` (`-16`), the same code as a null pointer, so a C, C#,
   Java or TypeScript caller could not tell its own mistake from a crate bug and would retry a panic.

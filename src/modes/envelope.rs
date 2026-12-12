@@ -16,6 +16,11 @@ use crate::{Error, MasterSeed, Packet};
 
 const DEFAULT_CONTEXT: &[u8] = b"cryptonugget:v1";
 
+/// Techo de [`SeenPackets::new`]. 2^24 nonces son ~16.7 M entradas (unos cientos de MB): más que
+/// cualquier ventana de exposición realista y lejos del punto donde el `with_capacity` interno
+/// aborta por `capacity overflow`.
+pub const MAX_SEEN_CAPACITY: usize = 1 << 24;
+
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct StatelessEnvelope {
     root_key: [u8; 32],
@@ -135,10 +140,14 @@ pub struct SeenPackets {
 }
 
 impl SeenPackets {
-    /// Crea un guardián que recuerda hasta `capacity` nonces. `0` se rechaza: un guardián de
-    /// capacidad cero acepta todo y solo da la ilusión de proteger.
+    /// Crea un guardián que recuerda hasta `capacity` nonces.
+    ///
+    /// `0` se rechaza porque un guardián de capacidad cero acepta todo y solo da la ilusión de
+    /// proteger. También se rechaza una capacidad absurda: sin el techo, `with_capacity` aborta con
+    /// un `capacity overflow` en vez de devolver un error, y una función que devuelve `Result` no
+    /// debe abortar el proceso del llamador por un argumento.
     pub fn new(capacity: usize) -> Result<Self, Error> {
-        if capacity == 0 {
+        if capacity == 0 || capacity > MAX_SEEN_CAPACITY {
             return Err(Error::ModoInvalido);
         }
         Ok(Self {
