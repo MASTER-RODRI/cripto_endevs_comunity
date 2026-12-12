@@ -10,6 +10,15 @@ Until 1.0, breaking changes may land in minor releases (per pre-1.0 SemVer).
 
 ### Added
 
+- **Working Node/TypeScript and Java bindings, exercised in CI.** `bindings/typescript` was an error
+  enum plus a header parser and an `interface` describing exports that nothing loaded;
+  `bindings/java` was a header parser with no `native` method and no loader. Neither could seal or
+  open a packet. Both now load the `cdylib` this crate builds and call it for real: TypeScript
+  through [koffi](https://koffi.dev) with a typed `MeshNode`, a typed `CryptoNuggetError` and
+  `[Symbol.dispose]`; Java through Project Panama (`java.lang.foreign`, JDK 22+) with no JNI glue
+  and no C compilation step. Two new CI jobs build the library and run each suite against it, so a
+  binding that stops working breaks the build instead of the consumer. Neither guesses a library
+  path: it comes from `CRYPTONUGET_LIBRARY` or an explicit argument.
 - **`SeenPackets`, a bounded replay guard for `StatelessEnvelope`.** The envelope mode is stateless
   by design and therefore cannot refuse a replay on its own: resending a packet yields the same
   plaintext because there is no state to remember it. The crate only warned about this. `SeenPackets`

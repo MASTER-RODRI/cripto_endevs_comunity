@@ -341,6 +341,79 @@ What a binding must do:
 
 ---
 
+## 8. The Node and Java bindings
+
+Both load the shared library this crate builds. They call into it; they are not header parsers.
+
+Build the library first, then point the binding at it — **neither guesses a path**, because loading an
+unexpected `.so` into a process that handles keys is worse than failing loudly:
+
+```bash
+cargo build --release --lib          # target/release/libcripto_endevs_comunity.so
+```
+
+### Node / TypeScript
+
+`bindings/typescript` uses [koffi](https://koffi.dev). It needs Node 22.6+ (type stripping) and the
+library path in `CRYPTONUGGET_LIBRARY`:
+
+```typescript
+import { loadNative, MeshNode, V3_PACKET_OVERHEAD } from "./cryptonugget.ts";
+
+const native = loadNative(); // reads CRYPTONUGET_LIBRARY
+const seed = native.generateMasterSeed();
+
+using alice = MeshNode.open(native, seed, null, /* nodeId */ 1, 1n, 60_000n);
+using bob = MeshNode.open(native, seed, null, /* nodeId */ 2, 1n, 60_000n);
+
+const packet = alice.seal(new TextEncoder().encode("hello"), null, 1_000n);
+console.log(packet.length === "hello".length + V3_PACKET_OVERHEAD); // true
+console.log(new TextDecoder().decode(bob.open(packet, null, 1_000n))); // hello
+```
+
+Failures arrive as `CryptoNuggetError` carrying `code` (the ABI code), `operation`, and `nativeName`.
+`loadNative(path)` takes an explicit path when you would rather not use the environment.
+
+Test and type-check it:
+
+```bash
+cd bindings/typescript && npm ci && npx tsc --noEmit && node --test
+```
+
+### Java
+
+`bindings/java` uses Project Panama (`java.lang.foreign`), so it needs **JDK 22+** and no JNI glue,
+no `System.loadLibrary` and no C compilation step. It reads the same `CRYPTONUGET_LIBRARY` variable.
+
+```java
+try (CryptoNuggetBridge bridge = CryptoNuggetBridge.loadFromEnvironment()) {
+    byte[] seed = bridge.generateMasterSeed();
+    long alice = bridge.meshNewEx(seed, null, 1, 1L, 60_000L);
+    long bob   = bridge.meshNewEx(seed, null, 2, 1L, 60_000L);
+
+    byte[] packet = bridge.sealRealtime(alice, CryptoNuggetBridge.utf8("hello"), null, 1_000L);
+    byte[] opened = bridge.openRealtime(bob, packet, null, 1_000L);
+    System.out.println(CryptoNuggetBridge.fromUtf8(opened)); // hello
+
+    bridge.meshFree(alice);
+    bridge.meshFree(bob);
+}
+```
+
+A negative return becomes a `CryptoNuggetBridge.CryptoNuggetException` carrying `code()` and
+`operation()`. `meshFree` must be called exactly once per handle. Run it with
+`--enable-native-access=ALL-UNNAMED`:
+
+```bash
+cd bindings/java && javac -d . CryptoNuggetBridge.java CryptoNuggetTest.java \
+  && CRYPTONUGET_LIBRARY=../../target/release/libcripto_endevs_comunity.so \
+     java --enable-native-access=ALL-UNNAMED -cp . com.endevs.cryptonugget.CryptoNuggetTest
+```
+
+Both bindings run in CI against the library built from the same commit (`.github/workflows/ci.yml`,
+jobs `bindings-node` and `bindings-java`), so a binding that stops working breaks the build rather
+than the consumer.
+
 ## See also
 
 - [`ATTACK-CASES.md`](./ATTACK-CASES.md) — the dated incident register behind these rules.
