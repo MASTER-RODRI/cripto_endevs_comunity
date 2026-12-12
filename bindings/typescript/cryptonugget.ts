@@ -127,8 +127,8 @@ export interface NativeLibrary {
     nowMs: bigint,
   ): Uint8Array;
   errorName(code: number): string;
-  /** Raw koffi functions, for callers that need a symbol this wrapper does not model yet. */
-  raw: Record<string, (...args: unknown[]) => unknown>;
+  /** Raw koffi library handle, for callers that need a symbol this wrapper does not model yet. */
+  raw: ReturnType<typeof koffi.load>;
 }
 
 const MAX_RETRIES = 3;
@@ -193,7 +193,7 @@ export function loadNative(path = process.env[LIBRARY_PATH_ENV]): NativeLibrary 
 
     meshNewEx(seed, context, nodeId, bootEpoch, maxTimeDriftMs) {
       const ctx = toBytes(context);
-      const out = [null];
+      const out: unknown[] = [null];
       const rc = meshNewExNative(
         seed,
         seed.length,

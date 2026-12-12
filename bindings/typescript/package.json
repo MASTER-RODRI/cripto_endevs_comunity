@@ -4,6 +4,15 @@
   "description": "Native Node.js binding for cripto_endevs_comunity (CryptoNugget)",
   "type": "module",
   "main": "cryptonugget.ts",
-  "dependencies": { "koffi": "^2.9.0" },
-  "scripts": { "test": "node --test" }
+  "dependencies": {
+    "koffi": "^2.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "tsc --noEmit"
+  }
 }
